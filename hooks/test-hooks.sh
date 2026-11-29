@@ -239,8 +239,11 @@ printf '#!/bin/sh\n[ "$1" = --version ]\n' > "$tools/stat"; chmod +x "$tools/sta
 bsd=$fixtures/bsd; mkdir "$bsd"; printf '#!/bin/sh\nexit 1\n' > "$bsd/stat"; chmod +x "$bsd/stat"
 # A simple `stat -f` command is rewritten to the BSD stat; any other form is denied.
 export HOOK_BSD_STAT=$bsd/stat
+# Git Bash turns the /tmp path into C:/... for the native jq.exe; real Windows has no BSD stat to rewrite to.
+export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
 rewrite "$bsd/stat -f '%Sm' -t '%m-%d' file" "stat -f '%Sm' -t '%m-%d' file"
 rewrite "$bsd/stat -Lf %m file" 'stat -Lf %m file'
+unset MSYS_NO_PATHCONV MSYS2_ARG_CONV_EXCL
 decision deny  'echo $(stat -Lf %m file)'
 decision deny  'stat -f %m a; rm -rf b'
 decision deny  'stat -f %m a > out'
