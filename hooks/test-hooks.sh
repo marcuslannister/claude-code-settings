@@ -121,6 +121,11 @@ check block-git-destructive.sh allow 'git config core.HOOKSPATH'
 check block-git-destructive.sh deny 'git config core.hooksPath ""'
 check block-git-destructive.sh deny "git config core.hooksPath '/tmp/my hooks'"
 check block-git-destructive.sh deny 'git config --global core.hooksPath "$(echo /dev/null)"'
+# A quote in another command does not turn a bare read into a deny.
+check block-git-destructive.sh allow "git config core.hooksPath; rg -i 'stat' f"
+check block-git-destructive.sh allow "rg 'x' f && git config --global core.hooksPath"
+check block-git-destructive.sh deny  "rg 'x' f; git config core.hooksPath ''"
+check block-git-destructive.sh deny  'git config core.hooksPath "/tmp/a;b"'
 check block-git-destructive.sh allow 'git commit -m -n'
 check block-git-destructive.sh allow 'git commit -am x'
 check block-git-destructive.sh allow 'git push --no-verify origin main'
@@ -229,6 +234,15 @@ trap 'rm -f "$ANVIL_PROBE_CACHE"; rm -rf "$fixtures"' EXIT
 echo no > "$ANVIL_PROBE_CACHE"
 
 decision deny  'grep -r foo .'
+# `stat -f` is denied only where stat is GNU. The stand-in answers --version like GNU; $bsd holds one that fails it.
+printf '#!/bin/sh\n[ "$1" = --version ]\n' > "$tools/stat"; chmod +x "$tools/stat"
+bsd=$fixtures/bsd; mkdir "$bsd"; printf '#!/bin/sh\nexit 1\n' > "$bsd/stat"; chmod +x "$bsd/stat"
+decision deny  "stat -f '%Sm' -t '%m-%d' file"
+decision deny  'echo $(stat -Lf %m file)'
+decision allow 'stat -c %Y file'
+decision allow '/usr/bin/stat -f %m file'
+decision allow 'stat --file-system /'
+saved_tools=$tools; tools=$bsd:$tools; decision allow 'stat -f %m file'; tools=$saved_tools
 # A plain ls maps to eza; -h is dropped and -A becomes -a. Any other ls runs as typed.
 rewrite 'eza' 'ls'
 rewrite 'eza -la' 'ls -la'

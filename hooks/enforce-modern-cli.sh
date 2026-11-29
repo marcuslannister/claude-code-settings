@@ -82,6 +82,14 @@ for i in "${!SEGMENTS[@]}"; do
     grep)
       have rg && guard_deny "Use rg instead of grep. Example: rg -n \"pattern\" path"
       ;;
+    stat)
+      # GNU `stat -f` prints file system status and fails on a BSD format. BSD stat has no --version.
+      # Segments drop the path, so the raw command must also name a bare stat: /usr/bin/stat on macOS is BSD.
+      # shortcut: one bare `stat` anywhere keeps a /usr/bin/stat -f segment denied, refine if that blocks real work.
+      bare_stat='(^|[^/[:alnum:]_.-])stat[[:space:]]'
+      [[ ${SEGMENTS[$i]} =~ ^stat([[:space:]].*)?[[:space:]]-[A-Za-z]*f([[:space:]]|$) && $command =~ $bare_stat ]] && stat --version >/dev/null 2>&1 \
+        && guard_deny "stat is GNU coreutils here, so \`stat -f\` prints file system status. For the modification time use \`stat -c %Y FILE\` (or \`/usr/bin/stat -f %m FILE\` on macOS). For file system status, use \`stat --file-system\`."
+      ;;
   esac
 done
 
