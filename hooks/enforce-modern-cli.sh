@@ -42,6 +42,17 @@ rewrite_known_command() {
   if have sd && [[ "$command" =~ $sed_re ]]; then
     guard_rewrite "sd '${BASH_REMATCH[1]}' '${BASH_REMATCH[2]}' ${BASH_REMATCH[3]}"
   fi
+
+  # GNU `stat -f` prints file system status; the BSD stat in /usr/bin on macOS reads the format as meant.
+  # A rewrite answers allow and skips the permission prompt, so only one simple command qualifies:
+  # no separator, substitution, redirect, or newline. Any other form reaches the deny below.
+  # HOOK_BSD_STAT lets the tests choose the BSD binary.
+  local bsd_stat=${HOOK_BSD_STAT:-/usr/bin/stat}
+  local stat_re='^stat([[:blank:]]+-[A-Za-z]*f[[:blank:]][^;&|()`$<>'$'\n'']*)$'
+  if [[ "$command" =~ $stat_re ]] && stat --version >/dev/null 2>&1 \
+    && [ -x "$bsd_stat" ] && ! "$bsd_stat" --version >/dev/null 2>&1; then
+    guard_rewrite "$bsd_stat${BASH_REMATCH[1]}"
+  fi
 }
 
 rewrite_known_command

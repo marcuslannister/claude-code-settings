@@ -237,8 +237,15 @@ decision deny  'grep -r foo .'
 # `stat -f` is denied only where stat is GNU. The stand-in answers --version like GNU; $bsd holds one that fails it.
 printf '#!/bin/sh\n[ "$1" = --version ]\n' > "$tools/stat"; chmod +x "$tools/stat"
 bsd=$fixtures/bsd; mkdir "$bsd"; printf '#!/bin/sh\nexit 1\n' > "$bsd/stat"; chmod +x "$bsd/stat"
-decision deny  "stat -f '%Sm' -t '%m-%d' file"
+# A simple `stat -f` command is rewritten to the BSD stat; any other form is denied.
+export HOOK_BSD_STAT=$bsd/stat
+rewrite "$bsd/stat -f '%Sm' -t '%m-%d' file" "stat -f '%Sm' -t '%m-%d' file"
+rewrite "$bsd/stat -Lf %m file" 'stat -Lf %m file'
 decision deny  'echo $(stat -Lf %m file)'
+decision deny  'stat -f %m a; rm -rf b'
+decision deny  'stat -f %m a > out'
+decision deny  "$(printf 'stat -f %%m a\nrm -rf b')"
+HOOK_BSD_STAT=$tools/stat decision deny 'stat -f %m file' # no BSD stat, as on Linux
 decision allow 'stat -c %Y file'
 decision allow '/usr/bin/stat -f %m file'
 decision allow 'stat --file-system /'

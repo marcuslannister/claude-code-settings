@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `enforce-modern-cli.sh` denies `stat -f` when `stat` is GNU coreutils, because GNU `stat -f` prints file system status and fails on a BSD format. The message names `stat -c %Y`, `/usr/bin/stat -f %m` on macOS, and `stat --file-system`. A call by full path, or where `stat` is BSD, passes.
+- `enforce-modern-cli.sh` handles `stat -f` when `stat` is GNU coreutils, because GNU `stat -f` prints file system status and fails on a BSD format. On macOS, one simple `stat -f` command is rewritten to `/usr/bin/stat -f` (BSD), so it runs with no extra call. Any other form (a separator, `$(...)`, a redirect), or a machine with no BSD stat, gets a deny that names `stat -c %Y`, `/usr/bin/stat -f %m`, and `stat --file-system`. A rewrite answers allow and skips the permission prompt, so it applies only to one simple command, as the `ls` rewrite does. A call by full path, or where `stat` is BSD, passes.
 - `block-git-destructive.sh`: a quote in another command no longer turns a bare `git config core.hooksPath` read into a deny. Only a quote after the key, before the next command, keeps the deny.
 
 - `settings.json`: move `skillOverrides` above `hooks`, remove the disabled `visual-explainer` and `waza` plugin entries, raise the `claude-opus-5-5` effort level from `medium` to `high`, and add a `high` effort level for `claude-fable-5-2` in `modelSettings`.
