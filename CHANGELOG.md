@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `enforce-modern-cli.sh` denies `stat -f` when `stat` is GNU coreutils, because GNU `stat -f` prints file system status and fails on a BSD format. The message names `stat -c %Y`, `/usr/bin/stat -f %m` on macOS, and `stat --file-system`. A call by full path, or where `stat` is BSD, passes.
+- `block-git-destructive.sh`: a quote in another command no longer turns a bare `git config core.hooksPath` read into a deny. Only a quote after the key, before the next command, keeps the deny.
+
 - `settings.json`: move `skillOverrides` above `hooks`, remove the disabled `visual-explainer` and `waza` plugin entries, raise the `claude-opus-5-5` effort level from `medium` to `high`, and add a `high` effort level for `claude-fable-5-2` in `modelSettings`.
 
 - Stop the hooks from reading a heredoc body as commands. `lib.sh` has a new `strip_heredocs`, which `read_command` runs first: it drops the body and end word of each heredoc, so `cat >> f <<'EOF'` with a body line that starts with `set`, `env`, or `export` is no longer denied as an environment dump (the same for `block-git-destructive`, `gh-json`, and `enforce-modern-cli`). A body stays checked when the command runs a shell or a script anywhere (`sh`, `bash`, `ssh`, `su`, `sudo -i`, `sudo -s`, `source`, `eval`, `. file`, `./file`, `/path/file.sh`; any letter case), so a body that a later `bash /tmp/fix.sh` runs is still read. An unquoted body keeps its lines with `$` or a backtick, because they expand. A `\` at the end of a line joins the next line first, and an end word with quotes inside (`E"O"F`) is the word without them. `block-secret-file-read.sh` calls the same function instead of its own `cat > file` loop. A command with a 600-line heredoc takes 57 ms in `block-env-dump.sh`; it took 2.7 s on bash 5 and 95 s on macOS `/bin/bash` 3.2.

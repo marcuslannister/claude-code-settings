@@ -65,9 +65,9 @@ for seg in "${SEGMENTS[@]}"; do
   # A read is `config`, only scope/display flags, the key, and nothing after it.
   # A value, `--unset`, `--add`, or `set`/`unset` all leave a token that fails it.
   # Quote removal erases an empty or spaced value (`core.hooksPath ""`), so it
-  # would pass as a bare read: any quote in the command keeps the deny.
+  # would pass as a bare read: a quote after the key, before the next command, keeps the deny.
   argi '^config\b.*core\.hookspath' && ! arg '^config\b.*(--get|--list|[[:space:]]get[[:space:]])' \
-    && { [[ $raw == *\"* || $raw == *\'* ]] || ! argi '^config([[:space:]]+--(global|local|system|worktree|show-origin|show-scope|includes))*[[:space:]]+core\.hookspath[[:space:]]*$'; } \
+    && { grep -oiE "core\.hookspath[^;&|)]*" <<<"$raw" | grep -q "[\"']" || ! argi '^config([[:space:]]+--(global|local|system|worktree|show-origin|show-scope|includes))*[[:space:]]+core\.hookspath[[:space:]]*$'; } \
     && deny "Changing \`core.hooksPath\` bypasses the privacy guard."
   # One exemption: removing a harness worktree (Agent isolation creates them
   # under .claude/worktrees/) is cleanup. Without --force, Git refuses to
