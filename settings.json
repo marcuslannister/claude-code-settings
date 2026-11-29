@@ -60,6 +60,19 @@
     ],
     "defaultMode": "auto"
   },
+  "skillOverrides": {
+    "herdr": "user-invocable-only",
+    "metrix-bar": "user-invocable-only",
+    "dataviz": "user-invocable-only",
+    "keybindings-help": "user-invocable-only",
+    "plugin-authoring": "user-invocable-only",
+    "fewer-permission-prompts": "user-invocable-only",
+    "init": "user-invocable-only",
+    "security-review": "user-invocable-only",
+    "simplify": "user-invocable-only",
+    "code-review": "user-invocable-only",
+    "claude-api": "user-invocable-only"
+  },
   "hooks": {
     "PreToolUse": [
       {
@@ -170,8 +183,6 @@
     "mattpocock-skills@mattpocock": true,
     "skill-creator@claude-plugins-official": false,
     "typescript-lsp@claude-plugins-official": false,
-    "visual-explainer@visual-explainer-marketplace": false,
-    "waza@waza": false,
     "ponytail@ponytail": true,
     "nowledge-mem@nowledge-community": true,
     "eli5@claude-community": true,
@@ -225,24 +236,14 @@
   "effortLevel": "high",
   "modelSettings": {
     "claude-opus-5-5": {
-      "effortLevel": "medium"
+      "effortLevel": "high"
     },
     "claude-sonnet-5-5": {
       "effortLevel": "xhigh"
+    },
+    "claude-fable-5-2": {
+      "effortLevel": "high"
     }
-  },
-  "skillOverrides": {
-    "herdr": "user-invocable-only",
-    "metrix-bar": "user-invocable-only",
-    "dataviz": "user-invocable-only",
-    "keybindings-help": "user-invocable-only",
-    "plugin-authoring": "user-invocable-only",
-    "fewer-permission-prompts": "user-invocable-only",
-    "init": "user-invocable-only",
-    "security-review": "user-invocable-only",
-    "simplify": "user-invocable-only",
-    "code-review": "user-invocable-only",
-    "claude-api": "user-invocable-only"
   },
   "promptSuggestionEnabled": false,
   "autoMemoryEnabled": false,
