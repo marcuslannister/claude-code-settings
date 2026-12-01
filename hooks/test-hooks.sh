@@ -66,14 +66,15 @@ echo no > "$ANVIL_PROBE_CACHE"
 # Claude Code starts them (in parallel), and combines the answers: the first deny in settings order wins, else
 # the first rewrite (an allow with a changed command), else the constant allow. So a rewrite cannot hide the
 # deny of a later guard. Each reference guard must exit 0 and print an answer: a crash, or silence, fails the check.
-# The one exception is a fixture that the caller marks with a third argument (`crash`), and only on bash before 4.4:
-# there `"${a[@]}"` on an empty array is unbound under set -u, so three old guards crash on a command with no segment.
+# The one exception: a caller can name guards in a third argument. Such a guard may exit 1 with no output, and only on
+# bash before 4.4, where `"${a[@]}"` on an empty array is unbound under set -u (the observed crash on /bin/bash 3.2).
+# Any other failure, or any other guard, fails the check.
 # Every helper in this file calls it, so each guard check also compares bash-guards.sh.
 # Same bytes also means the same reason text and the same rewrite. When you change a guard, change its copy in bash-guards.sh too.
 ALLOW='{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow"}}'
 SIX="block-git-destructive block-env-dump block-secret-file-read enforce-modern-cli gh-json redirect-to-anvil"
 if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) )); then OLD_BASH=1; else OLD_BASH=""; fi
-same_six() { # same_six <PATH for the run> <hook input> [crash]
+same_six() { # same_six <PATH for the run> <hook input> [<guards that may crash>]
   local g i pids=() st o dny="" rw="" bad="" want got gst
   checks=$((checks + 1))
   touch "$ANVIL_PROBE_CACHE" # the probe cache expires after 60 s, and the suite now runs longer than that
@@ -82,8 +83,8 @@ same_six() { # same_six <PATH for the run> <hook input> [crash]
   for g in $SIX; do
     wait "${pids[$i]}"; st=$?; i=$((i + 1)); o=$(<"$fixtures/six.$g")
     if [ "$st" -ne 0 ] || [ -z "$o" ]; then
-      { [ -n "${3:-}" ] && [ -n "$OLD_BASH" ]; } || bad="$bad $g(status $st)"
-      continue
+      if [ -n "$OLD_BASH" ] && [ "$st" -eq 1 ] && [ -z "$o" ] && [[ " ${3:-} " == *" $g "* ]]; then continue; fi
+      bad="$bad $g(status $st)"; continue
     fi
     case $o in
       "$ALLOW") ;;
@@ -626,8 +627,11 @@ fi
 check bash-guards.sh deny 'git reset --hard'; check bash-guards.sh deny 'env'; check bash-guards.sh deny 'cat docker-compose.yml'
 check bash-guards.sh deny 'gh pr view 12'; check bash-guards.sh deny 'curl https://example.com'
 check bash-guards.sh allow 'git commit -m x && git push origin main'; check bash-guards.sh allow ''
-# A command with no segment (only a separator or blanks) is allowed. This is the one fixture with the `crash` exception of same_six.
-for c in ';' ' ' '&&'; do check bash-guards.sh allow "$c"; same_six "$PATH" "$(payload "$c")" crash; done
+# A command with no segment (only a separator or blanks) is allowed. These are the only fixtures with the crash exception of
+# same_six, and only for the three guards that crash on /bin/bash 3.2 (exit 1, no output).
+for c in ';' ' ' '&&'; do
+  check bash-guards.sh allow "$c"; same_six "$PATH" "$(payload "$c")" "block-git-destructive block-env-dump gh-json"
+done
 # The event cannot be read (bad JSON, or no jq), or it has no command string: no decision and status 0.
 none_out 'invalid JSON' "$PATH" 'not json'
 none_out 'truncated JSON' "$PATH" '{"tool_name":"Bash","tool_input":{"command":"git reset --hard'
@@ -642,6 +646,8 @@ none_out 'no command' "$PATH" '{"tool_name":"Bash","tool_input":{}}'
 none_out 'null command' "$PATH" '{"tool_name":"Bash","tool_input":{"command":null}}'
 none_out 'number command' "$PATH" '{"tool_name":"Bash","tool_input":{"command":5}}'
 none_out 'a Read call' "$PATH" '{"tool_name":"Read","tool_input":{"file_path":"./x.md"}}'
+none_out 'empty command, no tool name' "$PATH" '{"tool_input":{"command":""}}'
+none_out 'empty command, Read tool' "$PATH" '{"tool_name":"Read","tool_input":{"command":""}}'
 for c in 'git status' 'git -C /tmp/r log -3 | head' 'git status; git reset --hard' 'bash -c "git clean -fd"' 'git push origin main' \
   'env' 'echo $GITHUB_TOKEN' 'printenv HOME' 'cat .env' 'rg -v SECRET docker-compose.yml' 'grep -r foo .' 'ps aux | grep x' \
   'ls -la' 'find . -name x' 'sed -i s/a/b/ f' 'stat -f %m f' 'gh pr view 1' 'gh pr view 1 --json title' 'curl -s https://example.com' \

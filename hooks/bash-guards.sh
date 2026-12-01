@@ -15,9 +15,10 @@ source "$d/lib.sh"
 
 IFS= read -r -d '' input || : # no cat; read hits end of input and returns 1
 # Line 1 of out is the tool name. Line 2 is "1" and the command when .tool_input.command is a string, else "0".
-out=$(jq -r '(.tool_name // ""), (.tool_input.command | if type == "string" then "1" + . else "0" end)' <<<"$input") || exit 0 # bad JSON, no jq
+# An empty command counts only for the Bash tool.
+out=$(jq -r '(.tool_name // "") as $t | $t, (.tool_input.command | if type != "string" or (. == "" and $t != "Bash") then "0" else "1" + . end)' <<<"$input") || exit 0 # bad JSON, no jq
 # No event (empty, blank, or null input), or no command in it: no decision, so the normal permission flow runs.
-# Only a command that is present and empty is an allow.
+# Only a Bash event with a command that is present and empty is an allow.
 [[ $out == *$'\n'* ]] || exit 0
 tool=${out%%$'\n'*} command=${out#*$'\n'}
 [[ $command == 1* ]] || exit 0
