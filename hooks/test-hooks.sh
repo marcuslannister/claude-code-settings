@@ -47,6 +47,7 @@ rewrite() { # rewrite <expected-command> <command>
 # `command -v` finds it. $tools holds empty stand-ins for rg, fd, eza, and sd, so
 # decision and rewrite do not depend on the machine. $bare holds only what the
 # hook runs (jq, dirname, cat) and no modern tool, so classic can test their absence.
+unset SCOOP # lib.sh reads it on Windows, and nuc8 has it set (D:\Scoop): the Scoop checks below set their own
 fixtures=$(mktemp -d "${TMPDIR:-/tmp}/hooks-fixtures.XXXXXX") || { echo "FAIL: cannot create the fixture folder"; exit 1; }
 trap 'rm -rf "$fixtures"' EXIT # later traps repeat this; an empty path above would write to /
 tools=$fixtures/tools bare=$fixtures/bare fj=$fixtures/fj
@@ -680,6 +681,19 @@ checks=$((checks + 1)); [ "$gf1" = $'---\nname: eli5\ndisable-model-invocation: 
 # On Windows (OSTYPE msys), lib.sh puts the Scoop jq folder before the Scoop shims.
 gs=$(HOME=$fixtures PATH="$fixtures/scoop/shims:$PATH" bash -c 'OSTYPE=msys; source ./lib.sh; echo "${PATH%%:*}"')
 checks=$((checks + 1)); [ "$gs" = "$fixtures/scoop/apps/jq/current" ] || { echo "FAIL lib.sh: Scoop jq folder not first on PATH: $gs"; fail=$((fail + 1)); }
+# $SCOOP, when set, is the Scoop root instead of $HOME/scoop. A Windows path (nuc8: D:\Scoop) becomes the Git Bash form in pure bash.
+# A Mac has no /d, so the conversion is checked by itself, and the use of $SCOOP with a path in the Git Bash form.
+scoop_root_is() { # scoop_root_is <expected> <SCOOP value, or - for unset>
+  checks=$((checks + 1)); gr=$(unset SCOOP; [ "$2" = - ] || export SCOOP=$2; HOME=/h "$BASH" -c 'source ./lib.sh; scoop_root; echo "$SCOOP_ROOT"')
+  [ "$gr" = "$1" ] || { echo "FAIL lib.sh: scoop_root gave [$gr], expected [$1], for SCOOP=$2"; fail=$((fail + 1)); }
+}
+scoop_root_is /d/Scoop 'D:\Scoop'; scoop_root_is /d/Scoop 'D:/Scoop'; scoop_root_is /d/Scoop 'd:\Scoop'
+scoop_root_is '/c/Users/a b/scoop' 'C:\Users\a b\scoop'; scoop_root_is /d/Scoop /d/Scoop; scoop_root_is /h/scoop -
+mkdir -p "$fixtures/scoop2/apps/jq/current" "$fixtures/scoop3"; : > "$fixtures/scoop2/apps/jq/current/jq.exe"; chmod +x "$fixtures/scoop2/apps/jq/current/jq.exe"
+gs=$(SCOOP=$fixtures/scoop2 HOME=$fixtures PATH="$fixtures/scoop/shims:$PATH" "$BASH" -c 'OSTYPE=msys; source ./lib.sh; echo "${PATH%%:*}"')
+checks=$((checks + 1)); [ "$gs" = "$fixtures/scoop2/apps/jq/current" ] || { echo "FAIL lib.sh: SCOOP root not used for the jq folder: $gs"; fail=$((fail + 1)); }
+gs=$(SCOOP=$fixtures/scoop3 HOME=$fixtures PATH="$fixtures/scoop/shims:$PATH" "$BASH" -c 'OSTYPE=msys; source ./lib.sh; echo "${PATH%%:*}"')
+checks=$((checks + 1)); [ "$gs" = "$fixtures/scoop/shims" ] || { echo "FAIL lib.sh: SCOOP set to a root with no jq must not fall back to HOME/scoop: $gs"; fail=$((fail + 1)); }
 # The scripts that call jq without a guard of their own source lib.sh too. The Scoop folder holds a logging jq, so a run
 # that starts it proves that the script put the folder first. status-line.sh calls the network, so only the lint below covers it.
 mkdir -p "$fixtures/.claude/plugins"; echo '{}' > "$fixtures/.claude/plugins/installed_plugins.json"

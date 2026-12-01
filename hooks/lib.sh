@@ -11,10 +11,22 @@
 # parsing (a heredoc end marker becomes `EOF\r`). -b keeps LF.
 # A Scoop shim (scoop/shims/jq.exe) starts the real jq.exe as a second process, and every hook runs jq.
 # The app folder goes first on PATH, so one call starts one process.
-# shortcut: only jq, and only the default Scoop root ($HOME/scoop); add python3 or read $SCOOP when a hook needs it.
+# shortcut: only jq, and only the user's Scoop root ($SCOOP, else $HOME/scoop); add python3, or a global install, when a hook needs it.
+# Sets SCOOP_ROOT. A Windows path (D:\Scoop, D:/Scoop) becomes the Git Bash form (/d/Scoop) in pure bash: no cygpath,
+# because a process start is the cost that this saves. The drive letter is lower-cased without bash 4 `${c,,}` (macOS has 3.2).
+scoop_root() {
+  local re='^([A-Za-z]):[\\/](.*)$' lo=abcdefghijklmnopqrstuvwxyz up=ABCDEFGHIJKLMNOPQRSTUVWXYZ c pre
+  SCOOP_ROOT=${SCOOP:-$HOME/scoop}
+  if [[ $SCOOP_ROOT =~ $re ]]; then
+    c=${BASH_REMATCH[1]} SCOOP_ROOT=${BASH_REMATCH[2]//\\//}
+    if [[ $up == *"$c"* ]]; then pre=${up%%"$c"*}; c=${lo:${#pre}:1}; fi
+    SCOOP_ROOT=/$c/$SCOOP_ROOT
+  fi
+}
 case $OSTYPE in msys* | cygwin*)
   jq() { command jq -b "$@"; }
-  [[ -x $HOME/scoop/apps/jq/current/jq.exe ]] && PATH=$HOME/scoop/apps/jq/current:$PATH
+  scoop_root
+  [[ -x $SCOOP_ROOT/apps/jq/current/jq.exe ]] && PATH=$SCOOP_ROOT/apps/jq/current:$PATH
   ;;
 esac
 
