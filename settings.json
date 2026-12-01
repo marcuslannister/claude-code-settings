@@ -89,7 +89,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$HOME/.claude/hooks/bash-guards.sh\""
+            "command": "\"$HOME/.claude/hooks/bash-guards.sh\"",
+            "timeout": 10
           }
         ]
       }

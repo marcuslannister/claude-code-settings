@@ -10,6 +10,7 @@ set -euo pipefail
 
 installed="$HOME/.claude/plugins/installed_plugins.json"
 [ -f "$installed" ] || exit 0
+source "${BASH_SOURCE[0]%/*}/lib.sh" # jq -b and the direct Scoop jq on Windows
 root="$(jq -r '.plugins["nowledge-mem@nowledge-community"][0].installPath // empty' "$installed" 2>/dev/null || true)"
 script="$root/scripts/nmem-hook-context.py"
 [ -n "$root" ] && [ -f "$script" ] || exit 0

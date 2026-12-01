@@ -19,6 +19,7 @@ check() { # check <script> <expected: allow|deny> <command>
     echo "FAIL $1: expected $2, got $actual for: $3"
     fail=$((fail + 1))
   fi
+  case " $SIX " in *" ${1%.sh} "*) same_six "$PATH" "$(payload "$3")" ;; esac
 }
 
 decision() { # decision <expected: allow|deny> <command>
@@ -28,6 +29,7 @@ decision() { # decision <expected: allow|deny> <command>
     echo "FAIL enforce-modern-cli.sh: expected $1, got $actual for: $2"
     fail=$((fail + 1))
   fi
+  same_six "$tools:$PATH" "$(payload "$2")"
 }
 
 rewrite() { # rewrite <expected-command> <command>
@@ -38,6 +40,7 @@ rewrite() { # rewrite <expected-command> <command>
     echo "FAIL enforce-modern-cli.sh: expected rewrite $1, got $actual for: $2"
     fail=$((fail + 1))
   fi
+  same_six "$tools:$PATH" "$(payload "$2")"
 }
 
 # enforce-modern-cli.sh rewrites or denies toward a modern tool only when
@@ -51,6 +54,40 @@ mkdir "$tools" "$bare" "$fj" || { echo "FAIL: cannot create the fixture folders"
 for t in rg fd eza sd; do printf '#!/bin/sh\n' > "$tools/$t"; chmod +x "$tools/$t"; done
 for t in jq dirname cat; do printf '#!/bin/sh\nexec "%s" "$@"\n' "$(command -v "$t")" > "$bare/$t"; chmod +x "$bare/$t"; done
 
+# Isolate the Anvil probe cache from the real one (/tmp/.anvil-probe-$UID) so these checks never race a
+# live Claude Code session's redirect decisions, and clean up via trap so an interrupted run can't leave
+# stale state behind. It is set before the first check, because same_six runs redirect-to-anvil.sh for every check.
+export ANVIL_PROBE_CACHE
+ANVIL_PROBE_CACHE=$(mktemp "${TMPDIR:-/tmp}/anvil-probe-test.XXXXXX")
+trap 'rm -f "$ANVIL_PROBE_CACHE"; rm -rf "$fixtures"' EXIT
+echo no > "$ANVIL_PROBE_CACHE"
+
+# bash-guards.sh must answer as the six guards do. The reference runs all six on the same input and PATH, as
+# Claude Code starts them (in parallel), and combines the answers: the first deny in settings order wins, else
+# the first rewrite (an allow with a changed command), else the constant allow. So a rewrite cannot hide the
+# deny of a later guard. A guard that prints nothing casts no vote (the old guards stop on bash 3.2 when the input
+# holds no command). Every helper in this file calls it, so each guard check also compares bash-guards.sh.
+# Same bytes also means the same reason text and the same rewrite. When you change a guard, change its copy in bash-guards.sh too.
+ALLOW='{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow"}}'
+SIX="block-git-destructive block-env-dump block-secret-file-read enforce-modern-cli gh-json redirect-to-anvil"
+same_six() { # same_six <PATH for the run> <hook input>
+  local g o dny="" rw="" want got
+  checks=$((checks + 1))
+  touch "$ANVIL_PROBE_CACHE" # the probe cache expires after 60 s, and the suite now runs longer than that
+  for g in $SIX; do PATH=$1 "$BASH" "./$g.sh" <<<"$2" > "$fixtures/six.$g" 2>/dev/null & done; wait
+  for g in $SIX; do
+    o=$(<"$fixtures/six.$g")
+    case $o in
+      '' | "$ALLOW") ;;
+      *'"permissionDecision": "deny"'*) [ -n "$dny" ] || dny=$o ;;
+      *) [ -n "$rw" ] || rw=$o ;;
+    esac
+  done
+  want=${dny:-${rw:-$ALLOW}}
+  got=$(PATH=$1 "$BASH" ./bash-guards.sh <<<"$2" 2>/dev/null)
+  [ "$got" = "$want" ] || { echo "FAIL bash-guards.sh: answer differs from the six guards for: $2"; fail=$((fail + 1)); }
+}
+
 classic() { # classic <command>: without the modern tools the hook allows it unchanged
   checks=$((checks + 1))
   out=$(payload "$1" | PATH=$bare "$BASH" "$MODERN" 2>/dev/null)
@@ -59,6 +96,7 @@ classic() { # classic <command>: without the modern tools the hook allows it unc
     echo "FAIL enforce-modern-cli.sh: expected allow unchanged without modern tools, got '$actual' for: $1"
     fail=$((fail + 1))
   fi
+  same_six "$bare:/usr/bin:/bin" "$(payload "$1")" # the other guards need grep and more than $bare holds
 }
 
 # Only removing a harness worktree under .claude/worktrees/ without --force is exempt.
@@ -223,13 +261,6 @@ check block-env-dump.sh allow 'set -x'
 check block-env-dump.sh deny 'if echo $GITHUB_TOKEN; then :; fi'
 check block-env-dump.sh deny 'echo "${GH_TOKEN}"'
 
-# Isolate the Anvil probe cache from the real one (/tmp/.anvil-probe-$UID) so
-# these checks never race a live Claude Code session's redirect decisions,
-# and clean up via trap so an interrupted run can't leave stale state behind.
-export ANVIL_PROBE_CACHE
-ANVIL_PROBE_CACHE=$(mktemp "${TMPDIR:-/tmp}/anvil-probe-test.XXXXXX")
-trap 'rm -f "$ANVIL_PROBE_CACHE"; rm -rf "$fixtures"' EXIT
-
 # The modern-CLI hook now owns exact `find` and `sed -i` rewrites.
 echo no > "$ANVIL_PROBE_CACHE"
 
@@ -347,6 +378,7 @@ redirect_decision() { # redirect_decision <expected: allow|deny> <tool_name> <to
     echo "FAIL redirect-to-anvil.sh: expected $1, got $actual for: $2 $3"
     fail=$((fail + 1))
   fi
+  same_six "$PATH" "$(printf '{"tool_name":"%s","tool_input":%s}' "$2" "$3")"
 }
 
 redirect_decision deny  Bash '{"command":"git status"}'
@@ -564,21 +596,19 @@ if [ "$((lines))" -lt 3 ] || [ "$((crs))" -ne 0 ]; then
   fail=$((fail + 1))
 fi
 
-# bash-guards.sh runs the six guards in one shell. It must answer byte for byte as they do in settings
-# order: the first answer that is not the constant allow, else that allow. Same bytes also means the same
-# reason text and the same rewrite. When you change a guard, change its copy in bash-guards.sh too.
+# bash-guards.sh: the direct answers, an empty command, and more commands compared with the six guards (same_six, above).
 check bash-guards.sh deny 'git reset --hard'; check bash-guards.sh deny 'env'; check bash-guards.sh deny 'cat docker-compose.yml'
 check bash-guards.sh deny 'gh pr view 12'; check bash-guards.sh deny 'curl https://example.com'
-check bash-guards.sh allow 'git commit -m x && git push origin main'
-ALLOW='{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow"}}'
-same_guards() { # same_guards <command>
-  checks=$((checks + 1)); gp=$(payload "$1"); gw=$ALLOW
-  for g in block-git-destructive block-env-dump block-secret-file-read enforce-modern-cli gh-json redirect-to-anvil; do
-    go=$(PATH="$tools:$PATH" "./$g.sh" <<<"$gp" 2>/dev/null); [ "$go" = "$ALLOW" ] || { gw=$go; break; }
-  done
-  gg=$(PATH="$tools:$PATH" ./bash-guards.sh <<<"$gp" 2>/dev/null)
-  [ "$gg" = "$gw" ] || { echo "FAIL bash-guards.sh: answer differs from the six guards for: $1"; fail=$((fail + 1)); }
+check bash-guards.sh allow 'git commit -m x && git push origin main'; check bash-guards.sh allow ''
+# The event cannot be read (bad JSON, or no jq): no decision and status 0, so the normal permission flow runs.
+none_out() { # none_out <label> <PATH> <stdin text>
+  checks=$((checks + 1)); gn=$(PATH=$2 "$BASH" ./bash-guards.sh <<<"$3" 2>/dev/null); gr=$?
+  [ -z "$gn" ] && [ "$gr" -eq 0 ] || { echo "FAIL bash-guards.sh: $1: expected no output and status 0, got status $gr and: $gn"; fail=$((fail + 1)); }
 }
+mkdir "$fixtures/nojq"
+none_out 'invalid JSON' "$PATH" 'not json'
+none_out 'truncated JSON' "$PATH" '{"tool_name":"Bash","tool_input":{"command":"git reset --hard'
+none_out 'no jq' "$fixtures/nojq" '{"tool_name":"Bash","tool_input":{"command":"git reset --hard"}}'
 for c in 'git status' 'git -C /tmp/r log -3 | head' 'git status; git reset --hard' 'bash -c "git clean -fd"' 'git push origin main' \
   'env' 'echo $GITHUB_TOKEN' 'printenv HOME' 'cat .env' 'rg -v SECRET docker-compose.yml' 'grep -r foo .' 'ps aux | grep x' \
   'ls -la' 'find . -name x' 'sed -i s/a/b/ f' 'stat -f %m f' 'gh pr view 1' 'gh pr view 1 --json title' 'curl -s https://example.com' \
@@ -586,7 +616,7 @@ for c in 'git status' 'git -C /tmp/r log -3 | head' 'git status; git reset --har
   'git push -f origin main' 'git worktree prune' 'git commit --no-verify -m x' 'git config core.hooksPath x' 'gh api --paginate repos/o/r' \
   'curl -I https://example.com' 'docker compose config' 'stat -f %m a > out' \
   'env; git reset --hard' 'gh pr view 1; git reset --hard' 'cat .env; grep x f' 'grep x f; gh pr view 1' 'git status; gh pr view 1'; do # the last five hold two denies: the earlier guard answers
-  same_guards "$c"
+  same_six "$tools:$PATH" "$(payload "$c")"
 done
 
 # lib.sh: frontmatter_already_manual is true only when the awk pass of the lean hooks would find nothing to do.
@@ -612,6 +642,71 @@ checks=$((checks + 1)); [ "$gf1" = $'---\nname: eli5\ndisable-model-invocation: 
 mkdir -p "$fixtures/scoop/apps/jq/current" "$fixtures/scoop/shims"; : > "$fixtures/scoop/apps/jq/current/jq.exe"; chmod +x "$fixtures/scoop/apps/jq/current/jq.exe"
 gs=$(HOME=$fixtures PATH="$fixtures/scoop/shims:$PATH" bash -c 'OSTYPE=msys; source ./lib.sh; echo "${PATH%%:*}"')
 checks=$((checks + 1)); [ "$gs" = "$fixtures/scoop/apps/jq/current" ] || { echo "FAIL lib.sh: Scoop jq folder not first on PATH: $gs"; fail=$((fail + 1)); }
+# The scripts that call jq without a guard of their own source lib.sh too. The Scoop folder holds a logging jq, so a run
+# that starts it proves that the script put the folder first. status-line.sh calls the network, so only the lint below covers it.
+sj=$fixtures/scoop/apps/jq/current
+printf '#!/bin/sh\necho used >> "%s/jq.log"\nexec "%s" "$@"\n' "$fixtures" "$(command -v jq)" > "$sj/jq"; chmod +x "$sj/jq"
+mkdir -p "$fixtures/.claude/plugins"; echo '{}' > "$fixtures/.claude/plugins/installed_plugins.json"
+scoop_jq() { # scoop_jq <command...>: the run starts the jq of the Scoop folder
+  checks=$((checks + 1)); : > "$fixtures/jq.log"
+  HOME=$fixtures OSTYPE=msys HERDR_ENV=1 PATH="$fixtures/scoop/shims:$PATH" "$@" <<<'{}' > /dev/null 2>&1
+  [ -s "$fixtures/jq.log" ] || { echo "FAIL $*: jq did not come from the Scoop folder"; fail=$((fail + 1)); }
+}
+scoop_jq ./context-handoff.sh; scoop_jq ./nowledge-lean.sh; scoop_jq "$BASH" ../status-line/context-bar.sh
+# Lint: a script that runs jq must source lib.sh (jq -b, and the Scoop jq first).
+for f in *.sh ../status-line/*.sh; do
+  case ${f##*/} in test-*.sh | lib.sh) continue ;; esac
+  checks=$((checks + 1))
+  if grep -qE '(^|[^[:alnum:]_./-])jq[[:space:]]' "$f" && ! grep -q 'lib\.sh' "$f"; then
+    echo "FAIL $f: runs jq but does not source lib.sh"; fail=$((fail + 1))
+  fi
+done
+# settings.json: the one bash-guards.sh entry has timeout 10. The old guards had 5 on two of the six, and one process now does all six.
+checks=$((checks + 1)); gt=$(jq -r '[.hooks.PreToolUse[].hooks[] | select(.command | contains("bash-guards.sh")) | .timeout] | join(",")' ../settings.json)
+[ "$gt" = 10 ] || { echo "FAIL settings.json: expected one bash-guards.sh entry with timeout 10, got [$gt]"; fail=$((fail + 1)); }
+
+# status-line/context-bar.sh turns the input into shell assignments with one jq call and runs eval on them. Its input
+# is not trusted to have the right types: a value must not become an extra shell word (the fake `pwn` command would
+# run and leave $slh/ran), one malformed optional field must not drop the others, and a native jq.exe (CRLF) must not
+# leave a CR in a number. Each run has its own HOME and TMPDIR.
+sl=../status-line/context-bar.sh slh=$fixtures/sl
+mkdir -p "$slh/home" "$slh/tmp" "$slh/bin" "$slh/crlf"
+printf '#!/bin/sh\n: > "%s/ran"\n' "$slh" > "$slh/bin/pwn"; chmod +x "$slh/bin/pwn"
+printf '%s\n' '{"message":{"usage":{"input_tokens":40000}}}' > "$slh/tr.jsonl"
+real_jq=$(command -v jq)
+cat > "$slh/crlf/jq" <<EOF
+#!/bin/bash
+# a native jq.exe: CRLF at the end of every output line, unless -b is given
+for a in "\$@"; do [ "\$a" = -b ] && exec "$real_jq" "\$@"; done
+set -o pipefail; "$real_jq" "\$@" | awk '{ printf "%s\r\n", \$0 }'
+EOF
+chmod +x "$slh/crlf/jq"
+bar_check() { # bar_check <label> <glob that the output must match> <input json> [<NAME=value for env>...]
+  local label=$1 want=$2 in=$3 out; shift 3; checks=$((checks + 1)); rm -f "$slh/ran"
+  out=$(printf '%s' "$in" | env HOME="$slh/home" TMPDIR="$slh/tmp" PATH="$slh/bin:$PATH" "$@" "$BASH" "$sl" 2>&1)
+  case $out in
+    *$want*) ;;
+    *) echo "FAIL context-bar.sh: $label: expected [$want] in: $out"; fail=$((fail + 1)); return ;;
+  esac
+  case $out in
+    *rror* | *division* | *"not found"* | *$'\r'*) echo "FAIL context-bar.sh: $label: error text or a CR in: $out"; fail=$((fail + 1)) ;;
+  esac
+  [ ! -e "$slh/ran" ] || { echo "FAIL context-bar.sh: $label: an extra shell word ran a command"; fail=$((fail + 1)); }
+}
+# A two-element array becomes two shell words with `@sh`, and an object or a bad number would stop jq or the arithmetic.
+bar_check 'wrong types' 'Opus 5.5*/200k' '{"model":{"display_name":"Opus 5.5"},"cwd":["/","pwn"],"session_id":["s","pwn"],"transcript_path":["/x","pwn"],"context_window":{"context_window_size":["1","pwn"]},"effort":{"level":["high","pwn"]},"rate_limits":["a","pwn"],"prompt_cache":{"warm":["true","pwn"],"ttl":["1h","pwn"],"expires_at":"a[$(pwn)]","hit_ratio":["1","pwn"],"misses":["1","pwn"],"recache_tokens_if_cold":"a[$(pwn)]","last_miss_cause":{"causes":[["a","pwn"],{"x":"pwn"}]}}}'
+bar_check 'array model name' '\?' '{"model":{"display_name":["A","pwn"]},"cwd":{"a":"pwn"},"session_id":{"a":"pwn"}}'
+# One malformed optional field keeps the model and the window size.
+bar_check 'thinking is a boolean' 'Opus 5.5*/100k' '{"model":{"display_name":"Opus 5.5"},"thinking":true,"context_window":{"context_window_size":100000}}'
+bar_check 'effort is a string' 'Opus 5.5*/100k' '{"model":{"display_name":"Opus 5.5"},"effort":"high","context_window":{"context_window_size":100000}}'
+bar_check 'prompt_cache is a string' 'Opus 5.5*/100k' '{"model":{"display_name":"Opus 5.5"},"prompt_cache":"x","context_window":{"context_window_size":100000}}'
+bar_check 'window size is zero' 'Opus 5.5*/200k' '{"model":{"display_name":"Opus 5.5"},"context_window":{"context_window_size":0}}'
+# When jq fails on the whole input, the window size still has a positive value for the arithmetic.
+checks=$((checks + 1)); gi=$(printf 'not json' | env HOME="$slh/home" TMPDIR="$slh/tmp" "$BASH" "$sl" 2>/dev/null)
+case $gi in *'/200k'*) ;; *) echo "FAIL context-bar.sh: unreadable input: expected /200k in: $gi"; fail=$((fail + 1)) ;; esac
+# A native jq.exe writes CRLF unless -b: the transcript count must still be a number, and the handoff file is written.
+bar_check 'native jq, CRLF' '40k/200k (20%)' '{"model":{"display_name":"Opus"},"session_id":"crlf1","transcript_path":"'"$slh/tr.jsonl"'","context_window":{"context_window_size":200000}}' OSTYPE=msys PATH="$slh/crlf:$slh/bin:$PATH"
+checks=$((checks + 1)); [ "$(cat "$slh/tmp/claude-ctx/crlf1" 2>/dev/null)" = 20 ] || { echo "FAIL context-bar.sh: native jq, CRLF: the handoff file does not hold 20"; fail=$((fail + 1)); }
 
 echo "$((checks - fail)) passed, $fail failed"
 exit $((fail > 0))

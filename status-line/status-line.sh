@@ -91,6 +91,7 @@ parse_rfc3339() {
 # Input Parsing
 # ─────────────────────────────────────────────────────────────────────────────
 
+source "${BASH_SOURCE[0]%/*}/../hooks/lib.sh" # jq -b and the direct Scoop jq on Windows
 INPUT=$(cat)
 
 MODEL=$(echo "$INPUT" | jq -r '.model.display_name // "unknown"')

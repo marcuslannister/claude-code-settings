@@ -5,8 +5,8 @@ set -euo pipefail
 # The order is the order the guards had in settings.json: block-git-destructive, block-env-dump,
 # block-secret-file-read, enforce-modern-cli, gh-json, redirect-to-anvil. The first guard that
 # denies or rewrites ends the run (guard_deny and guard_rewrite exit). A guard that allows returns,
-# so the next one runs. A rewrite can come before gh and Anvil, because no `ls`, `find`, `sed -i`,
-# or `stat -f` rewrite holds a `gh`, `git`, or `curl` command.
+# so the next one runs. A rewrite ends the run too, so it must not hide a deny of a later guard. No
+# command is known that both match, and test-hooks.sh compares every answer with all six guards.
 # Each function is the body of the script of the same name. Those scripts stay as the reference,
 # and test-hooks.sh checks that this script answers as they do: change both together.
 # Every guard ends with `return 0`, because a status 1 from its last test would stop `set -e`.
@@ -14,7 +14,7 @@ d=${BASH_SOURCE[0]%/*}; [[ $d == "${BASH_SOURCE[0]}" ]] && d=.
 source "$d/lib.sh"
 
 IFS= read -r -d '' input || : # no cat; read hits end of input and returns 1
-out=$(jq -r '(.tool_name // ""), (.tool_input.command // "")' <<<"$input") || out=
+out=$(jq -r '(.tool_name // ""), (.tool_input.command // "")' <<<"$input") || exit 0 # no valid event (bad JSON, no jq): no decision, so the normal permission flow runs
 tool=${out%%$'\n'*} command=
 [[ $out == *$'\n'* ]] && command=${out#*$'\n'}
 [[ -n $command ]] || guard_allow

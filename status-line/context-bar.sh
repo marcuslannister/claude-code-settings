@@ -73,38 +73,47 @@ C_SEP="${C_SEP:-$C_VALUE}"
 C_BRANCH="${C_BRANCH:-$C_ACCENT}"
 C_BAR_FILL="${C_BAR_FILL:-$C_ACCENT}"
 
-input=$(cat)
+source "${BASH_SOURCE[0]%/*}/../hooks/lib.sh" # jq -b (no CR from a native jq.exe) and the direct Scoop jq on Windows
+IFS= read -r -d '' input || : # no cat process; read returns 1 at the end of the input
 
 # Read every field of the input with one jq call, as shell assignments. Each jq or date call is a
 # process start, which costs tens of ms on Windows, and this script runs at every refresh. jq `now`
 # gives the time for the cache countdown, so it needs no `date`. The transcript below is its own
-# call, because it reads a file. A native jq.exe writes CRLF, so the \r goes before eval.
+# call, because it reads a file.
+# The input is not trusted to have the right types, and the result goes to eval:
+#   str, int  a value of another type becomes "" (or the default), so each assignment is one shell word
+#             and each number that reaches shell arithmetic is a plain integer
+#   g(f)      a malformed optional field gives null here and does not stop jq, so the other fields stay
 #   model   drop the "(1M context)" suffix - the context bar already shows the window size
 #   effort  .effort.level (low/medium/high) is only present on models that support it - fall back
 #           to on/off from .thinking.enabled (`// empty` would swallow `false`, so test the boolean)
 #   rl      the two rate limit windows, empty unless both are complete (used below)
 #   cache_* prompt_cache is absent until the first API response; missing fields (older versions) are skipped
+max_context=200000 # also when jq fails: the arithmetic below needs a positive window
 fields=$(jq -r '
-    def v: if . == null then "" else . end;
-    (.model.display_name // .model.id // "?" | sub(" *\\(1M context\\)$"; "")) as $model
-    | (.effort.level? // "" | tostring) as $level
-    | (.thinking.enabled | if . == true then "on" elif . == false then "off" else "" end) as $think
-    | @sh "model=\($model) cwd=\(.cwd // "") effort=\(if $level != "" then $level else $think end)",
-      @sh "transcript_path=\(.transcript_path // "") max_context=\(.context_window.context_window_size // 200000)",
-      @sh "session_id=\(.session_id // "") now_s=\(now | floor)",
+    def str: if type == "string" then . else "" end;
+    def int: if type == "number" and . >= 0 then floor | tostring else "" end;
+    def g(f): try f catch null;
+    (g(.model.display_name // .model.id // "?") | if type == "string" then . else "?" end | sub(" *\\(1M context\\)$"; "")) as $model
+    | (g(.effort.level // "") | str) as $level
+    | (g(.thinking.enabled) | if . == true then "on" elif . == false then "off" else "" end) as $think
+    | (g(.context_window.context_window_size) | if type == "number" and . >= 1 then floor | tostring else "200000" end) as $window
+    | @sh "model=\($model) cwd=\(g(.cwd) | str) effort=\(if $level != "" then $level else $think end)",
+      @sh "transcript_path=\(g(.transcript_path) | str) max_context=\($window)",
+      @sh "session_id=\(g(.session_id) | str) now_s=\(now | floor)",
       @sh "rl=\((try (.rate_limits
           | select(.five_hour.used_percentage != null and .five_hour.resets_at != null
               and .seven_day.used_percentage != null and .seven_day.resets_at != null)
           | {five_hour: {used_percentage: .five_hour.used_percentage, resets_at: .five_hour.resets_at},
              seven_day: {used_percentage: .seven_day.used_percentage, resets_at: .seven_day.resets_at}}
           | tojson) catch "") // "")",
-      (.prompt_cache // empty |
-          @sh "cache_warm=\(.warm | tostring) cache_ttl=\(.ttl | v) cache_exp=\(.expires_at | v)",
-          @sh "cache_hit=\(.hit_ratio | if . == null then "" else . * 100 | round end)",
-          @sh "cache_misses=\(.misses | v) cache_recache=\(.recache_tokens_if_cold | v)",
-          @sh "cache_cause=\(.last_miss_cause.causes // [] | join(", "))")
+      (g(.prompt_cache) | select(type == "object") |
+          @sh "cache_warm=\(.warm | tostring) cache_ttl=\(.ttl | str) cache_exp=\(.expires_at | int)",
+          @sh "cache_hit=\(.hit_ratio | if type == "number" then . * 100 | round | tostring else "" end)",
+          @sh "cache_misses=\(.misses | int) cache_recache=\(.recache_tokens_if_cold | int)",
+          @sh "cache_cause=\(g(.last_miss_cause.causes // [] | if type == "array" then map(tostring) | join(", ") else "" end) | str)")
 ' <<<"$input")
-eval "${fields//$'\r'/}"
+eval "$fields"
 dir=$(basename "$cwd" 2>/dev/null || echo "?")
 
 # Get git branch, uncommitted line changes (+added,-deleted), and untracked count
