@@ -65,27 +65,49 @@ echo no > "$ANVIL_PROBE_CACHE"
 # bash-guards.sh must answer as the six guards do. The reference runs all six on the same input and PATH, as
 # Claude Code starts them (in parallel), and combines the answers: the first deny in settings order wins, else
 # the first rewrite (an allow with a changed command), else the constant allow. So a rewrite cannot hide the
-# deny of a later guard. A guard that prints nothing casts no vote (the old guards stop on bash 3.2 when the input
-# holds no command). Every helper in this file calls it, so each guard check also compares bash-guards.sh.
+# deny of a later guard. Each reference guard must exit 0 and print an answer: a crash, or silence, fails the check.
+# The one exception is a fixture that the caller marks with a third argument (`crash`), and only on bash before 4.4:
+# there `"${a[@]}"` on an empty array is unbound under set -u, so three old guards crash on a command with no segment.
+# Every helper in this file calls it, so each guard check also compares bash-guards.sh.
 # Same bytes also means the same reason text and the same rewrite. When you change a guard, change its copy in bash-guards.sh too.
 ALLOW='{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow"}}'
 SIX="block-git-destructive block-env-dump block-secret-file-read enforce-modern-cli gh-json redirect-to-anvil"
-same_six() { # same_six <PATH for the run> <hook input>
-  local g o dny="" rw="" want got
+if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) )); then OLD_BASH=1; else OLD_BASH=""; fi
+same_six() { # same_six <PATH for the run> <hook input> [crash]
+  local g i pids=() st o dny="" rw="" bad="" want got gst
   checks=$((checks + 1))
   touch "$ANVIL_PROBE_CACHE" # the probe cache expires after 60 s, and the suite now runs longer than that
-  for g in $SIX; do PATH=$1 "$BASH" "./$g.sh" <<<"$2" > "$fixtures/six.$g" 2>/dev/null & done; wait
+  for g in $SIX; do PATH=$1 "$BASH" "./$g.sh" <<<"$2" > "$fixtures/six.$g" 2>/dev/null & pids+=($!); done
+  i=0
   for g in $SIX; do
-    o=$(<"$fixtures/six.$g")
+    wait "${pids[$i]}"; st=$?; i=$((i + 1)); o=$(<"$fixtures/six.$g")
+    if [ "$st" -ne 0 ] || [ -z "$o" ]; then
+      { [ -n "${3:-}" ] && [ -n "$OLD_BASH" ]; } || bad="$bad $g(status $st)"
+      continue
+    fi
     case $o in
-      '' | "$ALLOW") ;;
+      "$ALLOW") ;;
       *'"permissionDecision": "deny"'*) [ -n "$dny" ] || dny=$o ;;
       *) [ -n "$rw" ] || rw=$o ;;
     esac
   done
+  [ -z "$bad" ] || { echo "FAIL bash-guards.sh: a reference guard crashed or printed nothing:$bad, for: $2"; fail=$((fail + 1)); return; }
   want=${dny:-${rw:-$ALLOW}}
-  got=$(PATH=$1 "$BASH" ./bash-guards.sh <<<"$2" 2>/dev/null)
-  [ "$got" = "$want" ] || { echo "FAIL bash-guards.sh: answer differs from the six guards for: $2"; fail=$((fail + 1)); }
+  got=$(PATH=$1 "$BASH" ./bash-guards.sh <<<"$2" 2>/dev/null); gst=$?
+  [ "$gst" -eq 0 ] && [ "$got" = "$want" ] || { echo "FAIL bash-guards.sh: status $gst, or an answer that differs from the six guards, for: $2"; fail=$((fail + 1)); }
+}
+# An event with no command string gets no decision from bash-guards.sh (exit 0, no output), so the normal permission
+# flow runs. The old guards allowed it, and on bash 3.2 they crashed. HOME has no Scoop, so that on Windows the Scoop
+# prepend of lib.sh cannot bring jq back in the no-jq test (nuc8 has Scoop).
+mkdir "$fixtures/nojq" "$fixtures/nohome"
+# A fake Scoop install under $fixtures (used as HOME by the Scoop checks below): jq.exe makes lib.sh put the folder first
+# on PATH on Windows, and the jq beside it logs each call and runs the real jq. The no-jq checks must not see it.
+sj=$fixtures/scoop/apps/jq/current
+mkdir -p "$sj" "$fixtures/scoop/shims"; : > "$sj/jq.exe"; chmod +x "$sj/jq.exe"
+printf '#!/bin/sh\necho used >> "%s/jq.log"\nexec "%s" "$@"\n' "$fixtures" "$(command -v jq)" > "$sj/jq"; chmod +x "$sj/jq"
+none_out() { # none_out <label> <PATH> <stdin text> [<OSTYPE>]
+  checks=$((checks + 1)); gn=$(HOME=$fixtures/nohome OSTYPE=${4:-$OSTYPE} PATH=$2 "$BASH" ./bash-guards.sh <<<"$3" 2>/dev/null); gr=$?
+  [ -z "$gn" ] && [ "$gr" -eq 0 ] || { echo "FAIL bash-guards.sh: $1: expected no output and status 0, got status $gr and: $gn"; fail=$((fail + 1)); }
 }
 
 classic() { # classic <command>: without the modern tools the hook allows it unchanged
@@ -378,7 +400,11 @@ redirect_decision() { # redirect_decision <expected: allow|deny> <tool_name> <to
     echo "FAIL redirect-to-anvil.sh: expected $1, got $actual for: $2 $3"
     fail=$((fail + 1))
   fi
-  same_six "$PATH" "$(printf '{"tool_name":"%s","tool_input":%s}' "$2" "$3")"
+  rd=$(printf '{"tool_name":"%s","tool_input":%s}' "$2" "$3")
+  case $3 in
+    *'"command"'*) same_six "$PATH" "$rd" ;;
+    *) none_out "$2 call with no command" "$PATH" "$rd" ;; # bash-guards.sh gives no decision here; the old guards allowed
+  esac
 }
 
 redirect_decision deny  Bash '{"command":"git status"}'
@@ -600,15 +626,22 @@ fi
 check bash-guards.sh deny 'git reset --hard'; check bash-guards.sh deny 'env'; check bash-guards.sh deny 'cat docker-compose.yml'
 check bash-guards.sh deny 'gh pr view 12'; check bash-guards.sh deny 'curl https://example.com'
 check bash-guards.sh allow 'git commit -m x && git push origin main'; check bash-guards.sh allow ''
-# The event cannot be read (bad JSON, or no jq): no decision and status 0, so the normal permission flow runs.
-none_out() { # none_out <label> <PATH> <stdin text>
-  checks=$((checks + 1)); gn=$(PATH=$2 "$BASH" ./bash-guards.sh <<<"$3" 2>/dev/null); gr=$?
-  [ -z "$gn" ] && [ "$gr" -eq 0 ] || { echo "FAIL bash-guards.sh: $1: expected no output and status 0, got status $gr and: $gn"; fail=$((fail + 1)); }
-}
-mkdir "$fixtures/nojq"
+# A command with no segment (only a separator or blanks) is allowed. This is the one fixture with the `crash` exception of same_six.
+for c in ';' ' ' '&&'; do check bash-guards.sh allow "$c"; same_six "$PATH" "$(payload "$c")" crash; done
+# The event cannot be read (bad JSON, or no jq), or it has no command string: no decision and status 0.
 none_out 'invalid JSON' "$PATH" 'not json'
 none_out 'truncated JSON' "$PATH" '{"tool_name":"Bash","tool_input":{"command":"git reset --hard'
 none_out 'no jq' "$fixtures/nojq" '{"tool_name":"Bash","tool_input":{"command":"git reset --hard"}}'
+none_out 'no jq, msys, home without Scoop' "$fixtures/nojq" '{"tool_name":"Bash","tool_input":{"command":"git reset --hard"}}' msys
+none_out 'empty input' "$PATH" ''
+none_out 'blank input' "$PATH" $'  \n\t'
+none_out 'JSON null' "$PATH" 'null'
+none_out 'empty object' "$PATH" '{}'
+none_out 'no tool_input' "$PATH" '{"tool_name":"Bash"}'
+none_out 'no command' "$PATH" '{"tool_name":"Bash","tool_input":{}}'
+none_out 'null command' "$PATH" '{"tool_name":"Bash","tool_input":{"command":null}}'
+none_out 'number command' "$PATH" '{"tool_name":"Bash","tool_input":{"command":5}}'
+none_out 'a Read call' "$PATH" '{"tool_name":"Read","tool_input":{"file_path":"./x.md"}}'
 for c in 'git status' 'git -C /tmp/r log -3 | head' 'git status; git reset --hard' 'bash -c "git clean -fd"' 'git push origin main' \
   'env' 'echo $GITHUB_TOKEN' 'printenv HOME' 'cat .env' 'rg -v SECRET docker-compose.yml' 'grep -r foo .' 'ps aux | grep x' \
   'ls -la' 'find . -name x' 'sed -i s/a/b/ f' 'stat -f %m f' 'gh pr view 1' 'gh pr view 1 --json title' 'curl -s https://example.com' \
@@ -639,26 +672,28 @@ HOME=$lean ./eli5-lean.sh; gf1=$(cat "$lean/p/skills/eli5/SKILL.md"); HOME=$lean
 checks=$((checks + 1)); [ "$gf1" = $'---\nname: eli5\ndisable-model-invocation: true\n---\nbody' ] && [ "$gf2" = "$gf1" ] \
   || { echo "FAIL eli5-lean.sh: expected the flag once and no change on the second run, got: $gf2"; fail=$((fail + 1)); }
 # On Windows (OSTYPE msys), lib.sh puts the Scoop jq folder before the Scoop shims.
-mkdir -p "$fixtures/scoop/apps/jq/current" "$fixtures/scoop/shims"; : > "$fixtures/scoop/apps/jq/current/jq.exe"; chmod +x "$fixtures/scoop/apps/jq/current/jq.exe"
 gs=$(HOME=$fixtures PATH="$fixtures/scoop/shims:$PATH" bash -c 'OSTYPE=msys; source ./lib.sh; echo "${PATH%%:*}"')
 checks=$((checks + 1)); [ "$gs" = "$fixtures/scoop/apps/jq/current" ] || { echo "FAIL lib.sh: Scoop jq folder not first on PATH: $gs"; fail=$((fail + 1)); }
 # The scripts that call jq without a guard of their own source lib.sh too. The Scoop folder holds a logging jq, so a run
 # that starts it proves that the script put the folder first. status-line.sh calls the network, so only the lint below covers it.
-sj=$fixtures/scoop/apps/jq/current
-printf '#!/bin/sh\necho used >> "%s/jq.log"\nexec "%s" "$@"\n' "$fixtures" "$(command -v jq)" > "$sj/jq"; chmod +x "$sj/jq"
 mkdir -p "$fixtures/.claude/plugins"; echo '{}' > "$fixtures/.claude/plugins/installed_plugins.json"
-scoop_jq() { # scoop_jq <command...>: the run starts the jq of the Scoop folder
+scoop_jq() { # scoop_jq <folder> <script>: run from the folder with the bare script name, the script starts the jq of the Scoop folder
   checks=$((checks + 1)); : > "$fixtures/jq.log"
-  HOME=$fixtures OSTYPE=msys HERDR_ENV=1 PATH="$fixtures/scoop/shims:$PATH" "$@" <<<'{}' > /dev/null 2>&1
-  [ -s "$fixtures/jq.log" ] || { echo "FAIL $*: jq did not come from the Scoop folder"; fail=$((fail + 1)); }
+  (cd "$1" && HOME=$fixtures OSTYPE=msys HERDR_ENV=1 PATH="$fixtures/scoop/shims:$PATH" "$BASH" "$2" <<<'{}' > /dev/null 2>&1)
+  [ -s "$fixtures/jq.log" ] || { echo "FAIL $2 (bare name, in $1): jq did not come from the Scoop folder"; fail=$((fail + 1)); }
 }
-scoop_jq ./context-handoff.sh; scoop_jq ./nowledge-lean.sh; scoop_jq "$BASH" ../status-line/context-bar.sh
+scoop_jq . context-handoff.sh; scoop_jq . nowledge-lean.sh; scoop_jq . ponytail-lean.sh; scoop_jq . eli5-lean.sh; scoop_jq ../status-line context-bar.sh
 # Lint: a script that runs jq must source lib.sh (jq -b, and the Scoop jq first).
 for f in *.sh ../status-line/*.sh; do
   case ${f##*/} in test-*.sh | lib.sh) continue ;; esac
   checks=$((checks + 1))
   if grep -qE '(^|[^[:alnum:]_./-])jq[[:space:]]' "$f" && ! grep -q 'lib\.sh' "$f"; then
     echo "FAIL $f: runs jq but does not source lib.sh"; fail=$((fail + 1))
+  fi
+  # A source line that cuts BASH_SOURCE at the last slash needs the fallback for a bare script name (no slash to cut).
+  checks=$((checks + 1))
+  if grep -q 'BASH_SOURCE\[0\]%/\*' "$f" && ! grep -q '== "${BASH_SOURCE\[0\]}"' "$f"; then
+    echo "FAIL $f: cuts BASH_SOURCE at the last slash with no fallback for a bare script name"; fail=$((fail + 1))
   fi
 done
 # settings.json: the one bash-guards.sh entry has timeout 10. The old guards had 5 on two of the six, and one process now does all six.

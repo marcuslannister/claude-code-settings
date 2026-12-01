@@ -73,7 +73,8 @@ C_SEP="${C_SEP:-$C_VALUE}"
 C_BRANCH="${C_BRANCH:-$C_ACCENT}"
 C_BAR_FILL="${C_BAR_FILL:-$C_ACCENT}"
 
-source "${BASH_SOURCE[0]%/*}/../hooks/lib.sh" # jq -b (no CR from a native jq.exe) and the direct Scoop jq on Windows
+d=${BASH_SOURCE[0]%/*}; [[ $d == "${BASH_SOURCE[0]}" ]] && d=. # a bare script name has no slash to cut
+source "$d/../hooks/lib.sh" # jq -b (no CR from a native jq.exe) and the direct Scoop jq on Windows
 IFS= read -r -d '' input || : # no cat process; read returns 1 at the end of the input
 
 # Read every field of the input with one jq call, as shell assignments. Each jq or date call is a

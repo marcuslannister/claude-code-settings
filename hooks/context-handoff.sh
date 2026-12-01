@@ -8,7 +8,8 @@ set -euo pipefail
 
 HANDOFF_PCT="${HANDOFF_PCT:-36}"
 [ "${HERDR_ENV:-}" = "1" ] || exit 0
-source "${BASH_SOURCE[0]%/*}/lib.sh" # jq -b and the direct Scoop jq on Windows
+d=${BASH_SOURCE[0]%/*}; [[ $d == "${BASH_SOURCE[0]}" ]] && d=. # a bare script name has no slash to cut
+source "$d/lib.sh" # jq -b and the direct Scoop jq on Windows
 
 session=$(jq -r '.session_id // empty')
 [ -n "$session" ] || exit 0

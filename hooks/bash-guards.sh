@@ -14,9 +14,14 @@ d=${BASH_SOURCE[0]%/*}; [[ $d == "${BASH_SOURCE[0]}" ]] && d=.
 source "$d/lib.sh"
 
 IFS= read -r -d '' input || : # no cat; read hits end of input and returns 1
-out=$(jq -r '(.tool_name // ""), (.tool_input.command // "")' <<<"$input") || exit 0 # no valid event (bad JSON, no jq): no decision, so the normal permission flow runs
-tool=${out%%$'\n'*} command=
-[[ $out == *$'\n'* ]] && command=${out#*$'\n'}
+# Line 1 of out is the tool name. Line 2 is "1" and the command when .tool_input.command is a string, else "0".
+out=$(jq -r '(.tool_name // ""), (.tool_input.command | if type == "string" then "1" + . else "0" end)' <<<"$input") || exit 0 # bad JSON, no jq
+# No event (empty, blank, or null input), or no command in it: no decision, so the normal permission flow runs.
+# Only a command that is present and empty is an allow.
+[[ $out == *$'\n'* ]] || exit 0
+tool=${out%%$'\n'*} command=${out#*$'\n'}
+[[ $command == 1* ]] || exit 0
+command=${command:1}
 [[ -n $command ]] || guard_allow
 read_command_text "$command"
 

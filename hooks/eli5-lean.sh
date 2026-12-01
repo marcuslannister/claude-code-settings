@@ -6,7 +6,8 @@
 # shortcut: matches the exact `name: eli5` line inside the opening frontmatter;
 # if upstream changes the layout, the script exits 1 so updaters warn.
 set -euo pipefail
-source "${BASH_SOURCE[0]%/*}/lib.sh" # jq -b and the direct Scoop jq on Windows, and the fast path below
+d=${BASH_SOURCE[0]%/*}; [[ $d == "${BASH_SOURCE[0]}" ]] && d=. # a bare script name has no slash to cut
+source "$d/lib.sh" # jq -b and the direct Scoop jq on Windows, and the fast path below
 
 installed="$HOME/.claude/plugins/installed_plugins.json"
 [ -f "$installed" ] || exit 0
