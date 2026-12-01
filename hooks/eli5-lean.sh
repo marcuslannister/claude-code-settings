@@ -6,12 +6,15 @@
 # shortcut: matches the exact `name: eli5` line inside the opening frontmatter;
 # if upstream changes the layout, the script exits 1 so updaters warn.
 set -euo pipefail
+source "${BASH_SOURCE[0]%/*}/lib.sh" # jq -b and the direct Scoop jq on Windows, and the fast path below
 
 installed="$HOME/.claude/plugins/installed_plugins.json"
 [ -f "$installed" ] || exit 0
 root="$(jq -r '.plugins["eli5@claude-community"][0].installPath // empty' "$installed" 2>/dev/null || true)"
 file="$root/skills/eli5/SKILL.md"
 [ -n "$root" ] && [ -f "$file" ] || exit 0
+# Already patched, as after the first session: no mktemp, cp, or awk (a start of each on Windows).
+frontmatter_already_manual "$file" "name: eli5" && exit 0
 
 # One awk pass over the opening frontmatter only (line 1 `---` to the next
 # `---`), so a body example cannot match. Exit 2: no anchor. Exit 3: flag is

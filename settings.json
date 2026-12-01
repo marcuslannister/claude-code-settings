@@ -89,34 +89,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$HOME/.claude/hooks/block-git-destructive.sh\""
-          },
-          {
-            "type": "command",
-            "command": "\"$HOME/.claude/hooks/block-env-dump.sh\""
-          },
-          {
-            "type": "command",
-            "command": "\"$HOME/.claude/hooks/block-secret-file-read.sh\""
-          },
-          {
-            "type": "command",
-            "command": "\"$HOME/.claude/hooks/enforce-modern-cli.sh\"",
-            "timeout": 5
-          },
-          {
-            "type": "command",
-            "command": "\"$HOME/.claude/hooks/gh-json.sh\""
-          }
-        ]
-      },
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"$HOME/.claude/hooks/redirect-to-anvil.sh\"",
-            "timeout": 5
+            "command": "\"$HOME/.claude/hooks/bash-guards.sh\""
           }
         ]
       }

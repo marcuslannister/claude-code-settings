@@ -7,6 +7,7 @@
 # shortcut: matches the exact `name: <skill>` line inside the opening
 # frontmatter; if upstream changes the layout, the script exits 1 so updaters warn.
 set -euo pipefail
+source "${BASH_SOURCE[0]%/*}/lib.sh" # jq -b and the direct Scoop jq on Windows, and the fast path below
 
 installed="$HOME/.claude/plugins/installed_plugins.json"
 [ -f "$installed" ] || exit 0
@@ -19,6 +20,8 @@ missed=0
 for skill in ponytail-gain ponytail-help ponytail-debt ponytail-audit; do
   file="$root/skills/$skill/SKILL.md"
   [ -f "$file" ] || continue
+  # Already patched, as after the first session: no mktemp, cp, or awk (a start of each on Windows).
+  frontmatter_already_manual "$file" "name: $skill" && continue
   # One awk pass over the opening frontmatter only (line 1 `---` to the next
   # `---`), so a body example cannot match. Exit 2: no anchor. Exit 3: flag is
   # already there. Exit 0: patched copy written to $tmp.

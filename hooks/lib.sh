@@ -9,7 +9,33 @@
 
 # Windows: a native jq.exe writes CRLF for every newline, which breaks line
 # parsing (a heredoc end marker becomes `EOF\r`). -b keeps LF.
-case $OSTYPE in msys* | cygwin*) jq() { command jq -b "$@"; } ;; esac
+# A Scoop shim (scoop/shims/jq.exe) starts the real jq.exe as a second process, and every hook runs jq.
+# The app folder goes first on PATH, so one call starts one process.
+# shortcut: only jq, and only the default Scoop root ($HOME/scoop); add python3 or read $SCOOP when a hook needs it.
+case $OSTYPE in msys* | cygwin*)
+  jq() { command jq -b "$@"; }
+  [[ -x $HOME/scoop/apps/jq/current/jq.exe ]] && PATH=$HOME/scoop/apps/jq/current:$PATH
+  ;;
+esac
+
+# True when the opening frontmatter of FILE (line 1 `---` up to the next `---`) has the exact line NAME
+# and the line `disable-model-invocation: true`: the lean hooks already patched it, so they skip mktemp,
+# cp, and awk. It takes the same facts as their awk pass (exit 3), so a file that pass rejects is not
+# skipped. A file it cannot decide on (no closing `---`, or a last line with no newline) returns 1,
+# and the awk pass decides.
+frontmatter_already_manual() {
+  local line n=0 name=0 flag=0
+  while IFS= read -r line; do
+    n=$((n + 1))
+    if ((n == 1)); then [[ $line == --- ]] || return 1; continue; fi
+    case $line in
+      ---) ((name && flag)); return ;;
+      "$2") name=1 ;;
+      'disable-model-invocation: true') flag=1 ;;
+    esac
+  done < "$1"
+  return 1
+}
 
 # Constant payload, so the common case (every guard allowing) spawns no jq.
 guard_allow() {
@@ -213,9 +239,12 @@ strip_heredocs() {
   printf '%s' "${out%$'\n'}"
 }
 
-read_command() {
+read_command() { read_command_text "$(jq -r '.tool_input.command // empty' <<<"$1")"; }
+
+# The same, for a caller that already holds the command text (bash-guards.sh gets it from its one jq call).
+read_command_text() {
   local c seg="" separator="" operator char next i
-  c=$(strip_quotes "$(unwrap_shell "$(strip_heredocs "$(jq -r '.tool_input.command // empty' <<<"$1")")")")
+  c=$(strip_quotes "$(unwrap_shell "$(strip_heredocs "$1")")")
   SEGMENTS=()
   SEGMENT_SEPARATORS=()
 

@@ -1,4 +1,5 @@
 #!/bin/bash
+# shellcheck disable=SC2154  # model, cwd, effort, max_context, now_s, and the like come from the one jq eval below
 
 # Color theme: gray, orange, blue, teal, green, lavender, rose, gold, slate, cyan,
 # modus (light background, 24-bit color - see the modus block below)
@@ -74,23 +75,37 @@ C_BAR_FILL="${C_BAR_FILL:-$C_ACCENT}"
 
 input=$(cat)
 
-# Extract model, thinking effort, and cwd
-# Drop the "(1M context)" suffix - the context bar already shows the window size
-model=$(echo "$input" | jq -r '(.model.display_name // .model.id // "?") | sub(" *\\(1M context\\)$"; "")')
-cwd=$(echo "$input" | jq -r '.cwd // empty')
+# Read every field of the input with one jq call, as shell assignments. Each jq or date call is a
+# process start, which costs tens of ms on Windows, and this script runs at every refresh. jq `now`
+# gives the time for the cache countdown, so it needs no `date`. The transcript below is its own
+# call, because it reads a file. A native jq.exe writes CRLF, so the \r goes before eval.
+#   model   drop the "(1M context)" suffix - the context bar already shows the window size
+#   effort  .effort.level (low/medium/high) is only present on models that support it - fall back
+#           to on/off from .thinking.enabled (`// empty` would swallow `false`, so test the boolean)
+#   rl      the two rate limit windows, empty unless both are complete (used below)
+#   cache_* prompt_cache is absent until the first API response; missing fields (older versions) are skipped
+fields=$(jq -r '
+    def v: if . == null then "" else . end;
+    (.model.display_name // .model.id // "?" | sub(" *\\(1M context\\)$"; "")) as $model
+    | (.effort.level? // "" | tostring) as $level
+    | (.thinking.enabled | if . == true then "on" elif . == false then "off" else "" end) as $think
+    | @sh "model=\($model) cwd=\(.cwd // "") effort=\(if $level != "" then $level else $think end)",
+      @sh "transcript_path=\(.transcript_path // "") max_context=\(.context_window.context_window_size // 200000)",
+      @sh "session_id=\(.session_id // "") now_s=\(now | floor)",
+      @sh "rl=\((try (.rate_limits
+          | select(.five_hour.used_percentage != null and .five_hour.resets_at != null
+              and .seven_day.used_percentage != null and .seven_day.resets_at != null)
+          | {five_hour: {used_percentage: .five_hour.used_percentage, resets_at: .five_hour.resets_at},
+             seven_day: {used_percentage: .seven_day.used_percentage, resets_at: .seven_day.resets_at}}
+          | tojson) catch "") // "")",
+      (.prompt_cache // empty |
+          @sh "cache_warm=\(.warm | tostring) cache_ttl=\(.ttl | v) cache_exp=\(.expires_at | v)",
+          @sh "cache_hit=\(.hit_ratio | if . == null then "" else . * 100 | round end)",
+          @sh "cache_misses=\(.misses | v) cache_recache=\(.recache_tokens_if_cold | v)",
+          @sh "cache_cause=\(.last_miss_cause.causes // [] | join(", "))")
+' <<<"$input")
+eval "${fields//$'\r'/}"
 dir=$(basename "$cwd" 2>/dev/null || echo "?")
-
-# Thinking effort: .effort.level (low/medium/high) is only present on models
-# that support it - fall back to on/off from .thinking.enabled
-effort=$(echo "$input" | jq -r '.effort.level // empty')
-if [[ -z "$effort" ]]; then
-    # Note: `// empty` would swallow `false` here, so test for null explicitly
-    thinking_enabled=$(echo "$input" | jq -r 'if .thinking.enabled == null then empty else (.thinking.enabled | tostring) end')
-    case "$thinking_enabled" in
-        true)  effort="on" ;;
-        false) effort="off" ;;
-    esac
-fi
 
 # Get git branch, uncommitted line changes (+added,-deleted), and untracked count
 branch=""
@@ -122,9 +137,6 @@ if [[ -n "$cwd" && -d "$cwd" ]]; then
         fi
     fi
 fi
-
-# Get transcript path for context calculation and last message feature
-transcript_path=$(echo "$input" | jq -r '.transcript_path // empty')
 
 # Format a token count as 0 / 50k / 1.0M (same rounding as ccstatusline)
 format_tokens() {
@@ -159,7 +171,6 @@ build_bar() {
 # Get context window size from JSON (accurate), but calculate tokens from transcript
 # (more accurate than total_input_tokens which excludes system prompt/tools/memory)
 # See: github.com/anthropics/claude-code/issues/13652
-max_context=$(echo "$input" | jq -r '.context_window.context_window_size // 200000')
 max_display=$(format_tokens "$max_context")
 
 # Calculate context bar from transcript
@@ -195,7 +206,6 @@ fi
 pct=$(((used * 200 + max_context) / (2 * max_context)))  # round to nearest percent
 [[ $pct -gt 100 ]] && pct=100
 # hooks/context-handoff.sh reads this; hook input has no window size
-session_id=$(echo "$input" | jq -r '.session_id // empty')
 if [[ -n "$session_id" && -z "$pct_prefix" ]]; then
     mkdir -p "${TMPDIR:-/tmp}/claude-ctx" && echo "$pct" > "${TMPDIR:-/tmp}/claude-ctx/$session_id"
 fi
@@ -209,11 +219,6 @@ fi
 # shortcut: after an account switch whose 5-hour window resets earlier than the file's,
 # nothing is published until that window passes (delete rate-limits.json to publish
 # at once); upgrade when two accounts are used on this Mac.
-rl=$(echo "$input" | jq -c '.rate_limits
-    | select(.five_hour.used_percentage != null and .five_hour.resets_at != null
-        and .seven_day.used_percentage != null and .seven_day.resets_at != null)
-    | {five_hour: {used_percentage: .five_hour.used_percentage, resets_at: .five_hour.resets_at},
-       seven_day: {used_percentage: .seven_day.used_percentage, resets_at: .seven_day.resets_at}}' 2>/dev/null)
 # Errors here must never reach the status line: the group drops stderr, even from a failed redirect
 {
 if [[ -n "$rl" && -n "$session_id" ]]; then
@@ -247,17 +252,9 @@ ctx="${C_SEP}[$(build_bar "$pct")${C_SEP}]${C_VALUE} ${used_display}/${max_displ
 
 # Prompt cache: time left before the cached prefix goes cold. prompt_cache is
 # absent until the first API response; missing fields (older versions) are skipped
-eval "$(echo "$input" | jq -r '
-    def v: if . == null then "" else . end;
-    .prompt_cache // empty |
-    @sh "cache_warm=\(.warm | tostring) cache_ttl=\(.ttl | v) cache_exp=\(.expires_at | v)",
-    @sh "cache_hit=\(.hit_ratio | if . == null then "" else . * 100 | round end)",
-    @sh "cache_misses=\(.misses | v) cache_recache=\(.recache_tokens_if_cold | v)",
-    @sh "cache_cause=\(.last_miss_cause.causes // [] | join(", "))"
-')"
 cache=""
 if [[ -n "$cache_warm" ]]; then
-    cache_left=$(( ${cache_exp:-0} - $(date +%s) ))
+    cache_left=$(( ${cache_exp:-0} - now_s ))
     if [[ "$cache_warm" == true && -n "$cache_exp" && $cache_left -gt 0 ]]; then
         # shellcheck disable=SC2154  # cache_* are set by the eval above
         case "$cache_ttl" in 5m) cache_total=300 ;; 1h) cache_total=3600 ;; *) cache_total=0 ;; esac

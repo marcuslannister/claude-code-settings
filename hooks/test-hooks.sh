@@ -564,5 +564,54 @@ if [ "$((lines))" -lt 3 ] || [ "$((crs))" -ne 0 ]; then
   fail=$((fail + 1))
 fi
 
+# bash-guards.sh runs the six guards in one shell. It must answer byte for byte as they do in settings
+# order: the first answer that is not the constant allow, else that allow. Same bytes also means the same
+# reason text and the same rewrite. When you change a guard, change its copy in bash-guards.sh too.
+check bash-guards.sh deny 'git reset --hard'; check bash-guards.sh deny 'env'; check bash-guards.sh deny 'cat docker-compose.yml'
+check bash-guards.sh deny 'gh pr view 12'; check bash-guards.sh deny 'curl https://example.com'
+check bash-guards.sh allow 'git commit -m x && git push origin main'
+ALLOW='{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow"}}'
+same_guards() { # same_guards <command>
+  checks=$((checks + 1)); gp=$(payload "$1"); gw=$ALLOW
+  for g in block-git-destructive block-env-dump block-secret-file-read enforce-modern-cli gh-json redirect-to-anvil; do
+    go=$(PATH="$tools:$PATH" "./$g.sh" <<<"$gp" 2>/dev/null); [ "$go" = "$ALLOW" ] || { gw=$go; break; }
+  done
+  gg=$(PATH="$tools:$PATH" ./bash-guards.sh <<<"$gp" 2>/dev/null)
+  [ "$gg" = "$gw" ] || { echo "FAIL bash-guards.sh: answer differs from the six guards for: $1"; fail=$((fail + 1)); }
+}
+for c in 'git status' 'git -C /tmp/r log -3 | head' 'git status; git reset --hard' 'bash -c "git clean -fd"' 'git push origin main' \
+  'env' 'echo $GITHUB_TOKEN' 'printenv HOME' 'cat .env' 'rg -v SECRET docker-compose.yml' 'grep -r foo .' 'ps aux | grep x' \
+  'ls -la' 'find . -name x' 'sed -i s/a/b/ f' 'stat -f %m f' 'gh pr view 1' 'gh pr view 1 --json title' 'curl -s https://example.com' \
+  $'sd \'a\nb\' c f' $'cat > /tmp/x <<\'EOF\'\nenv\nEOF' $'cat > /tmp/x <<\'EOF\'\nx\nEOF\ncat secrets.txt' 'true && (grep x f)' \
+  'git push -f origin main' 'git worktree prune' 'git commit --no-verify -m x' 'git config core.hooksPath x' 'gh api --paginate repos/o/r' \
+  'curl -I https://example.com' 'docker compose config' 'stat -f %m a > out' \
+  'env; git reset --hard' 'gh pr view 1; git reset --hard' 'cat .env; grep x f' 'grep x f; gh pr view 1' 'git status; gh pr view 1'; do # the last five hold two denies: the earlier guard answers
+  same_guards "$c"
+done
+
+# lib.sh: frontmatter_already_manual is true only when the awk pass of the lean hooks would find nothing to do.
+fm=$fixtures/fm.md
+frontmatter() { # frontmatter <expected: yes|no> <file content>
+  checks=$((checks + 1)); printf '%s' "$2" > "$fm"
+  if (source ./lib.sh; frontmatter_already_manual "$fm" 'name: eli5'); then gf=yes; else gf=no; fi
+  [ "$gf" = "$1" ] || { echo "FAIL lib.sh: frontmatter_already_manual expected $1, got $gf for: $2"; fail=$((fail + 1)); }
+}
+frontmatter yes $'---\nname: eli5\ndisable-model-invocation: true\n---\nbody\n'
+frontmatter no $'---\nname: eli5\n---\nbody\n'
+frontmatter no $'---\nname: eli5\n---\ndisable-model-invocation: true\n' # the flag is in the body
+frontmatter no $'---\ndisable-model-invocation: true\n---\n'             # no name line: the awk pass reports it
+frontmatter no $'name: eli5\ndisable-model-invocation: true\n---\n'      # no opening ---
+# eli5-lean.sh adds the flag once and leaves the file alone on the next run.
+lean=$fixtures/lean; mkdir -p "$lean/.claude/plugins" "$lean/p/skills/eli5"
+printf '{"plugins":{"eli5@claude-community":[{"installPath":"%s"}]}}' "$lean/p" > "$lean/.claude/plugins/installed_plugins.json"
+printf -- '---\nname: eli5\n---\nbody\n' > "$lean/p/skills/eli5/SKILL.md"
+HOME=$lean ./eli5-lean.sh; gf1=$(cat "$lean/p/skills/eli5/SKILL.md"); HOME=$lean ./eli5-lean.sh; gf2=$(cat "$lean/p/skills/eli5/SKILL.md")
+checks=$((checks + 1)); [ "$gf1" = $'---\nname: eli5\ndisable-model-invocation: true\n---\nbody' ] && [ "$gf2" = "$gf1" ] \
+  || { echo "FAIL eli5-lean.sh: expected the flag once and no change on the second run, got: $gf2"; fail=$((fail + 1)); }
+# On Windows (OSTYPE msys), lib.sh puts the Scoop jq folder before the Scoop shims.
+mkdir -p "$fixtures/scoop/apps/jq/current" "$fixtures/scoop/shims"; : > "$fixtures/scoop/apps/jq/current/jq.exe"; chmod +x "$fixtures/scoop/apps/jq/current/jq.exe"
+gs=$(HOME=$fixtures PATH="$fixtures/scoop/shims:$PATH" bash -c 'OSTYPE=msys; source ./lib.sh; echo "${PATH%%:*}"')
+checks=$((checks + 1)); [ "$gs" = "$fixtures/scoop/apps/jq/current" ] || { echo "FAIL lib.sh: Scoop jq folder not first on PATH: $gs"; fail=$((fail + 1)); }
+
 echo "$((checks - fail)) passed, $fail failed"
 exit $((fail > 0))
