@@ -63,7 +63,8 @@ payload heredoc "${heredoc}EOF"
 # Step 4: one fixed status line input. Its cwd is a small repository with one changed and one untracked file.
 repo=$work/repo
 tgit() { HOME=$work git -C "$repo" -c user.name=measure -c user.email=measure@localhost -c commit.gpgsign=false -c core.hooksPath=/dev/null -c core.autocrlf=false "$@"; }
-{ tgit init -q && echo one > "$repo/tracked" && tgit add tracked && tgit commit -qm one && tgit checkout -qb latency-branch; } \
+# symbolic-ref names the branch itself, so no init.defaultBranch setting can change it or clash with it.
+{ tgit init -q && tgit symbolic-ref HEAD refs/heads/latency-branch && echo one > "$repo/tracked" && tgit add tracked && tgit commit -qm one; } \
   || die 'cannot make the temporary Git repository'
 echo two >> "$repo/tracked"
 : > "$repo/untracked"
@@ -154,8 +155,9 @@ lean_proof() { # lean_proof <before|after>
 
 # One checked run. It sets wall (microseconds) and appends "user sys" seconds of the same run to <cpu file> (step 6).
 sample() { # sample <before|after> [<cpu file>]
-  local TIMEFORMAT='%3U %3S' rc s e
+  local TIMEFORMAT='%3U %3S' rc='' s='' e=''
   { s=${EPOCHREALTIME/[.,]/}; time run "$1" > "$work/out" 2> "$work/err"; rc=$?; e=${EPOCHREALTIME/[.,]/}; } 2>> "${2:-/dev/null}"
+  [[ -n $e ]] || { why="not measured: no wall time for a run of $1"; return 1; } # the CPU file did not open, so nothing ran
   wall=$((e - s))
   check "$1" "$rc"
 }
@@ -193,15 +195,17 @@ measure() {
   done
   row=$(awk -v n="$runs" -v wall_before="$wall_before" -v wall_after="$wall_after" -v diffs="$diffs" '
     { gsub(/,/, ".") } # some locales write a decimal comma
-    FILENAME == ARGV[1] { cpu_before += $1 + $2; next }
-    { cpu_after += $1 + $2 }
+    !/^[0-9]+\.[0-9]+ [0-9]+\.[0-9]+$/ { next }
+    FILENAME == ARGV[1] { cpu_before += $1 + $2; records_before++; next }
+    { cpu_after += $1 + $2; records_after++ }
     END {
+      if (records_before != n || records_after != n) exit 1 # a lost record would make a smaller mean
       split(diffs, d, " "); mean = (wall_after - wall_before) / n
       for (i = 1; i <= n; i++) v += (d[i] - mean) ^ 2
       se = n > 1 ? sqrt(v / (n - 1) / n) : 0
       printf "%.1f | %.1f | %+.1f (%.1f) | %+.0f %% | %.1f | %.1f", wall_before / n / 1000, wall_after / n / 1000, mean / 1000, se / 1000,
         100 * (wall_after - wall_before) / wall_before, cpu_before / n * 1000, cpu_after / n * 1000
-    }' "$work/cpu.before" "$work/cpu.after")
+    }' "$work/cpu.before" "$work/cpu.after") || { why='not measured: the CPU time of a sample is missing'; return 1; }
 }
 
 rev_of() { # rev_of <checkout>
@@ -250,5 +254,10 @@ say ''
 say "Runs: $runs for each side, after 2 warm-up runs. Wall: mean per run. se: standard error of the paired difference. CPU: user+sys per run, of the same runs. A checkout with no bash-guards.sh runs its six guards in parallel."
 say "Programs: external processes of one run, counted by shims for these names only: $COUNTED. Another program (such as mkdir) is not counted."
 cat "$report"
-saved=$(mktemp "$tmp/hook-latency.XXXXXX") && mv -f "$report" "$saved" || die "cannot save the report in $tmp. Copy the table above."
+trap '' INT TERM # a signal must not stop the move half way; mktemp and mv inherit this
+saved=$(mktemp "$tmp/hook-latency.XXXXXX") && mv -f "$report" "$saved" || {
+  [[ -z $saved ]] || rm -f "$saved" # the empty file of mktemp
+  trap - EXIT # keep the scratch folder: it holds the report
+  die "cannot save the report in $tmp. It stays in $report"
+}
 printf 'Report: %s\n' "$saved" >&2
