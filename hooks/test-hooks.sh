@@ -10,6 +10,11 @@ fail=0 checks=0
 # A native jq.exe reads stdin in text mode and drops the CR of a CR LF, and -b keeps it (lib.sh sets -b for the hooks): without it a CR LF fixture reaches the hook as a plain LF.
 case $OSTYPE in msys* | cygwin*) jqb=-b ;; *) jqb= ;; esac
 payload() { printf '%s' "$1" | jq $jqb -Rsc '{tool_name:"Bash",tool_input:{command:.}}'; } # stdin, not --arg: MSYS rewrites a /usr/bin/... argument for a native jq.exe
+# The encoder must keep a CR: one payload decodes to the bytes it was made from, so a CR LF fixture reaches the hook as CR LF (the text is built
+# outside `$(...)`: Git Bash would drop the CR when it parses the substitution).
+crlf_text=$'a\r\nb'
+checks=$((checks + 1)); crlf_back=$(payload "$crlf_text" | jq $jqb -r '.tool_input.command')
+[[ $crlf_back == "$crlf_text" ]] || { echo "FAIL payload(): a CR LF did not survive the round trip, got $(printf %s "$crlf_back" | od -An -c | tr -s ' ')"; fail=$((fail + 1)); }
 
 # Prints the hook's decision, or `none` when it stayed silent or emitted junk.
 verdict() { jq -r '.hookSpecificOutput.permissionDecision // "none"' 2>/dev/null <<<"$1" || echo none; }
@@ -635,61 +640,76 @@ check block-git-destructive.sh deny $'git push $$\'x\\\' \\\n --force'
 check block-git-destructive.sh deny $'git push $$$\'x\' \\\n --force' # `$$`, then `$'x'`
 # The scan against real bash. Each row is a harmless `printf` command that ends in `\` and a newline. A fresh `"$BASH"` (the bash that runs this
 # suite, so /bin/bash 3.2 compares with 3.2) runs it, and bash shows if the `\` and newline joined: `<x#tag><joined>` is a join, `anext` is not.
-# strip_heredocs must agree. Its line count is the raw line count minus the joins (1 for a join, 2 when a `#` comment ended at the `\`).
+# strip_heredocs must give back the command text itself: with the one `\` and newline taken out for a join (the first word of the row is `join`),
+# and the same text for no join (`keep`: a `#` comment ended at the `\`). The text is compared with its newlines, so an extra or a moved character fails.
 # This is the place to change the scan: add a row. Rules, from the rows below:
 #   - `$$` is one expansion. The `)` that ends `$(...)`, `$((...))`, `<(...)` or `>(...)` is inside a word, so a `#` after it is no comment.
 #   - The `)` that closes a subshell or a case pattern, or a blank before the `#`, is a boundary: the `#` starts a comment, and the next line is a command.
 #   - `()` after a name (or after `function name`) declares a function, so its `)` ends the word. `x=(1 2)#z` is one word.
-#   - A `\` before CR LF is not a join: bash keeps the CR as an escaped character, and the next line is a command of its own.
+#   - On Mac and Linux a `\` before CR LF is not a join: bash keeps the CR as an escaped character, and the next line is a command of its own.
+#     Git Bash drops every CR, so there it is a join (see crlf_joins above).
 # The join is read from the text that strip_heredocs gives back, not from a guard answer: the splitter cuts a command at every `(` and `)`, so a
 # flag after `$(...)` is a segment of its own that no guard reads, with or without a continuation (`git push $(printf origin) --force` is allowed on the base too).
-scan_lines() { # scan_lines <command>: the number of lines strip_heredocs gives back (a join takes a line away)
-  ( source ./lib.sh; out=$(strip_heredocs "$1"); n=0; while IFS= read -r _; do n=$((n + 1)); done <<<"$out"; echo "$n" )
+scan_text() { # scan_text <command> [OSTYPE]: the text that strip_heredocs gives back
+  ( source ./lib.sh; [[ -n ${2:-} ]] && OSTYPE=$2; strip_heredocs "$1" )
 }
-nl=$'\n'
-scan_row() { # scan_row <lines that strip_heredocs gives back> <what bash prints> <label> <command>
-  local bo gn
+nl=$'\n' bs_nl='\'$'\n'
+scan_row() { # scan_row <join|keep> <what bash prints> <label> <command>
+  local bo gt want=$4
   checks=$((checks + 1))
   bo=$("$BASH" -c "$4" 2>&1); bo=${bo//[0-9]/}; bo=${bo//$'\r'/\\r}; bo=${bo//$'\n'/\~} # no digits (the process ID of `$$`, /dev/fd/N); `~` is a newline
-  gn=$(scan_lines "$4")
+  gt=$(scan_text "$4")
+  ((crlf_joins)) && want=${want//$'\r'/} # Git Bash never sees a CR
+  [[ $1 == join ]] && want=${want/"$bs_nl"/}
   if [[ $bo != "$2" ]]; then echo "FAIL bash $BASH_VERSION: $3: bash prints $bo, the row expects $2: $4"; fail=$((fail + 1))
-  elif [[ $gn != "$1" ]]; then echo "FAIL lib.sh: $3: strip_heredocs left $gn lines, but bash prints $bo ($1 lines): $4"; fail=$((fail + 1)); fi
+  elif [[ $gt != "$want" ]]; then echo "FAIL lib.sh: $3: bash prints $bo ($1), but strip_heredocs gave back [${gt//$'\n'/\~}], expected [${want//$'\n'/\~}]"; fail=$((fail + 1)); fi
 }
 # `$$` is one expansion
-scan_row 1 '<x\><joined>'  '$$ then a quote'                 "printf '<%s>' \$\$'x\\' \\${nl} joined"
-scan_row 1 '<x><joined>'   '$$ and $'"'...'" "printf '<%s>' \$\$\$'x' \\${nl} joined"
-scan_row 1 '<#x><joined>'  '$$ then a word'                  "printf '<%s>' \$\$#x \\${nl} joined"
+scan_row join '<x\><joined>'  '$$ then a quote'                 "printf '<%s>' \$\$'x\\' \\${nl} joined"
+scan_row join '<x><joined>'   '$$ and $'"'...'" "printf '<%s>' \$\$\$'x' \\${nl} joined"
+scan_row join '<#x><joined>'  '$$ then a word'                  "printf '<%s>' \$\$#x \\${nl} joined"
 # the `)` that ends an expansion is inside a word, so a `#` after it is no comment
-scan_row 1 '<x#tag><joined>'      '$(...)'                    "printf '<%s>' \$(printf x)#tag \\${nl} joined"
-scan_row 1 '<#tag><joined>'       '$((...))'                  "printf '<%s>' \$((1+2))#tag \\${nl} joined"
-scan_row 1 '<#tag><joined>'       '$((...)) with parentheses' "printf '<%s>' \$(( (1+2)*3 ))#tag \\${nl} joined"
-scan_row 1 '<x#tag><joined>'      '$( (...) )'                "printf '<%s>' \$( (printf x) )#tag \\${nl} joined"
-scan_row 1 '<x#tag><joined>'      '$($(...))'                 "printf '<%s>' \$(printf \$(printf x))#tag \\${nl} joined"
-scan_row 2 '<x#tag><joined>'      '$(...) with a comment in it' "printf '<%s>' \$(# c${nl}printf x)#tag \\${nl} joined"
-scan_row 1 '</dev/fd/#x><joined>' '<(...)'                    "printf '<%s>' <(true)#x \\${nl} joined"
-scan_row 1 '</dev/fd/#x><joined>' '>(...)'                    "printf '<%s>' >(true)#x \\${nl} joined"
-scan_row 1 '<x#tag><joined>'      'backticks'                 "printf '<%s>' \`printf x\`#tag \\${nl} joined"
-scan_row 1 '<x#tag><joined>'      '"$(...)" in double quotes' "printf '<%s>' \"\$(printf x)\"#tag \\${nl} joined"
-scan_row 1 '<joined>'             'x=(1 2) is one word'       "x=(1 2)#z printf '<%s>' \\${nl} joined"
+scan_row join '<x#tag><joined>'      '$(...)'                    "printf '<%s>' \$(printf x)#tag \\${nl} joined"
+scan_row join '<#tag><joined>'       '$((...))'                  "printf '<%s>' \$((1+2))#tag \\${nl} joined"
+scan_row join '<#tag><joined>'       '$((...)) with parentheses' "printf '<%s>' \$(( (1+2)*3 ))#tag \\${nl} joined"
+scan_row join '<x#tag><joined>'      '$( (...) )'                "printf '<%s>' \$( (printf x) )#tag \\${nl} joined"
+scan_row join '<x#tag><joined>'      '$($(...))'                 "printf '<%s>' \$(printf \$(printf x))#tag \\${nl} joined"
+scan_row join '<x#tag><joined>'      '$(...) with a comment in it' "printf '<%s>' \$(# c${nl}printf x)#tag \\${nl} joined"
+scan_row join '</dev/fd/#x><joined>' '<(...)'                    "printf '<%s>' <(true)#x \\${nl} joined"
+scan_row join '</dev/fd/#x><joined>' '>(...)'                    "printf '<%s>' >(true)#x \\${nl} joined"
+scan_row join '<x#tag><joined>'      'backticks'                 "printf '<%s>' \`printf x\`#tag \\${nl} joined"
+scan_row join '<x#tag><joined>'      '"$(...)" in double quotes' "printf '<%s>' \"\$(printf x)\"#tag \\${nl} joined"
+scan_row join '<joined>'             'x=(1 2) is one word'       "x=(1 2)#z printf '<%s>' \\${nl} joined"
 # a `)` that closes a subshell or a case pattern, or a blank before the `#`, stays a boundary: the `#` starts a comment
-scan_row 2 'anext'   'subshell'              "(printf a)# x \\${nl}printf next"
-scan_row 2 'anext'   'subshell in a pipe'    "printf a | (cat)# x \\${nl}printf next"
-scan_row 2 '<x>next' '$(...) and a blank'    "printf '<%s>' \$(printf x) #tag \\${nl}printf next"
-scan_row 2 'a'       'case pattern'          "case x in x)#c \\${nl} printf a;; esac"
-scan_row 2 'anext'   'esac and a blank'      "case x in x) printf a;; esac # c \\${nl}printf next"
+scan_row keep 'anext'   'subshell'              "(printf a)# x \\${nl}printf next"
+scan_row keep 'anext'   'subshell in a pipe'    "printf a | (cat)# x \\${nl}printf next"
+scan_row keep '<x>next' '$(...) and a blank'    "printf '<%s>' \$(printf x) #tag \\${nl}printf next"
+scan_row keep 'a'       'case pattern'          "case x in x)#c \\${nl} printf a;; esac"
+scan_row keep 'anext'   'esac and a blank'      "case x in x) printf a;; esac # c \\${nl}printf next"
 # `()` after a name declares a function, so its `)` ends the word and the `#` starts a comment (the body is the next line)
-scan_row 2 'ok' 'function f()'               "f()# note \\${nl}{ printf ok; }; f"
-scan_row 2 'ok' 'function keyword'           "function f()# note \\${nl}{ printf ok; }; f"
-scan_row 2 'ok' 'function with an if body'   "f()# note \\${nl}if printf ok; then :; fi; f"
-scan_row 2 'ok' 'function, blank before #'   "f() # note \\${nl}{ printf ok; }; f"
+scan_row keep 'ok' 'function f()'               "f()# note \\${nl}{ printf ok; }; f"
+scan_row keep 'ok' 'function keyword'           "function f()# note \\${nl}{ printf ok; }; f"
+scan_row keep 'ok' 'function with an if body'   "f()# note \\${nl}if printf ok; then :; fi; f"
+scan_row keep 'ok' 'function, blank before #'   "f() # note \\${nl}{ printf ok; }; f"
 # `\` before CR LF (crlf_cmd, set before the guard checks above). Mac and Linux: bash escapes the CR, not the LF. The CR is a word of its own
 # (`<\r>`), and `printf next` is a command of its own. Git Bash drops the CR, so the `\` and the LF join (`<printf>` is an argument of the first printf).
-if ((crlf_joins)); then scan_row 1 '<x><printf><next>' 'backslash, CR, LF (Git Bash)' "$crlf_cmd"
-else scan_row 2 '<x><\r>next' 'backslash, CR, LF' "$crlf_cmd"; fi
+if ((crlf_joins)); then scan_row join '<x><printf><next>' 'backslash, CR, LF (Git Bash)' "$crlf_cmd"
+else scan_row keep '<x><\r>next' 'backslash, CR, LF' "$crlf_cmd"; fi
+# A CR that is not before an LF: Git Bash drops it too (a scan that took only the CR before an LF would keep it), Mac and Linux keep it.
+lone_cmd=$'printf \'<%s>\' a\rb'
+if ((crlf_joins)); then scan_row keep '<ab>' 'a lone CR (Git Bash)' "$lone_cmd"
+else scan_row keep '<a\rb>' 'a lone CR' "$lone_cmd"; fi
 # Every system also runs the scan as each shell reads it (OSTYPE picks the rule in lib.sh), so a Mac run covers the Git Bash rule and the reverse.
-for ot in msys:1 cygwin:1 darwin:2 linux-gnu:2; do
-  checks=$((checks + 1)); gn=$(OSTYPE=${ot%:*} scan_lines "$crlf_cmd")
-  [[ $gn == "${ot#*:}" ]] || { echo "FAIL lib.sh: OSTYPE=${ot%:*}: strip_heredocs left $gn lines for \`\\\` CR LF, expected ${ot#*:}"; fail=$((fail + 1)); }
+# The expected texts are written out: Git Bash drops the CR (and joins), Mac and Linux give the command back as it is.
+for ot in msys cygwin darwin linux-gnu; do
+  case $ot in
+    msys | cygwin) w_crlf="printf '<%s>' x printf next" w_lone="printf '<%s>' ab" ;;
+    *) w_crlf=$crlf_cmd w_lone=$lone_cmd ;;
+  esac
+  checks=$((checks + 1)); gt=$(scan_text "$crlf_cmd" "$ot")
+  [[ $gt == "$w_crlf" ]] || { echo "FAIL lib.sh: OSTYPE=$ot: \`\\\` CR LF: strip_heredocs gave back [${gt//$'\n'/\~}], expected [${w_crlf//$'\n'/\~}]"; fail=$((fail + 1)); }
+  checks=$((checks + 1)); gt=$(scan_text "$lone_cmd" "$ot")
+  [[ $gt == "$w_lone" ]] || { echo "FAIL lib.sh: OSTYPE=$ot: a lone CR: strip_heredocs gave back [${gt//$'\n'/\~}], expected [${w_lone//$'\n'/\~}]"; fail=$((fail + 1)); }
 done
 check block-git-destructive.sh deny $'git status | (cat)# x \\\ngit reset --hard'
 # `()` after a name declares a function, so its `)` ends the word: a `#` after it starts a comment, and the body on the next line is a
