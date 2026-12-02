@@ -102,6 +102,8 @@ bash /tmp/hooks-after/hooks/measure-latency.sh /tmp/hooks-before /tmp/hooks-afte
 git worktree remove /tmp/hooks-before; git worktree remove /tmp/hooks-after
 ```
 
+On a PC whose `~/.claude` is not linked to this repository, follow [limited-pc-latency-check.md](limited-pc-latency-check.md) instead: it measures the live hook files against `origin/main`.
+
 It prints a Markdown table and the machine facts, and after the last row it saves the same text in a new file, `${TMPDIR:-/tmp}/hook-latency.XXXXXX`: send that one file, which the last output line names. A run that you stop with Ctrl-C leaves no report. The header of the script gives `runs` and `HOOK_BASH`.
 
 The method:
