@@ -996,5 +996,32 @@ case $gi in *'/200k'*) ;; *) echo "FAIL context-bar.sh: unreadable input: expect
 bar_check 'native jq, CRLF' '40k/200k (20%)' '{"model":{"display_name":"Opus"},"session_id":"crlf1","transcript_path":"'"$slh/tr.jsonl"'","context_window":{"context_window_size":200000}}' OSTYPE=msys PATH="$slh/crlf:$slh/bin:$PATH"
 checks=$((checks + 1)); [ "$(cat "$slh/tmp/claude-ctx/crlf1" 2>/dev/null)" = 20 ] || { echo "FAIL context-bar.sh: native jq, CRLF: the handoff file does not hold 20"; fail=$((fail + 1)); }
 
+# measure-latency.sh, one run for each event: this checks that the script still fits the hooks, not the times. The "before" is a copy
+# with no bash-guards.sh, so the six guards run. It keeps only its report. A bash with no EPOCHREALTIME (3.2) must say so.
+mold=$fixtures/mold mtmp=$fixtures/mtmp
+mkdir "$mold" "$mtmp" && cp -R ../hooks ../status-line "$mold" && rm "$mold/hooks/bash-guards.sh"
+checks=$((checks + 1)); mout=$(TMPDIR=$mtmp "$BASH" ./measure-latency.sh "$mold" .. 1 2>"$fixtures/m.err"); mrc=$?
+if [[ -n ${EPOCHREALTIME:-} ]]; then
+  mrows=$(grep -cE '^\| (Bash event|Status line|Lean hooks).*\| [0-9.]+ \| [0-9.]+ \|' <<<"$mout")
+  mleft=("$mtmp"/*)
+  [[ $mrc == 0 && $mrows == 6 && $mout != *WRONG* && ${#mleft[@]} == 1 && $(cat "${mleft[0]}") == "$mout" ]] \
+    || { echo "FAIL measure-latency.sh: status $mrc, $mrows of 6 rows measured, in TMPDIR: ${mleft[*]}"; printf '%s\n' "$mout"; cat "$fixtures/m.err"; fail=$((fail + 1)); }
+  # No time for a run that failed or did no work. This "before" has a guard that fails from its fourth run (the first timed run of the
+  # first event), a status line with no Git or transcript fields, and lean hooks that patch nothing.
+  mbad=$fixtures/mbad
+  mkdir "$mbad" && cp -R ../hooks ../status-line "$mbad"
+  printf '#!/bin/sh\necho . >> "%s/n"\n[ "$(wc -l < "%s/n")" -lt 4 ] || exit 3\necho ok\n' "$mbad" "$mbad" > "$mbad/hooks/bash-guards.sh"
+  printf '#!/bin/sh\necho ok\n' > "$mbad/status-line/context-bar.sh"
+  printf '#!/bin/sh\n' > "$mbad/hooks/ponytail-lean.sh"; printf '#!/bin/sh\n' > "$mbad/hooks/eli5-lean.sh"
+  checks=$((checks + 1)); mout=$(TMPDIR=$mtmp "$BASH" ./measure-latency.sh "$mbad" .. 1 2>/dev/null)
+  mfailed=$(grep -c '| not measured: a script of before failed: exit 3' <<<"$mout")
+  minvalid=$(grep -c '| not valid: .* of before ' <<<"$mout")
+  [[ $mfailed == 4 && $minvalid == 2 ]] \
+    || { echo "FAIL measure-latency.sh: a broken before: $mfailed of 4 rows not measured, $minvalid of 2 rows not valid"; printf '%s\n' "$mout"; fail=$((fail + 1)); }
+else
+  [[ $mrc != 0 ]] && grep -q EPOCHREALTIME "$fixtures/m.err" \
+    || { echo "FAIL measure-latency.sh: expected the EPOCHREALTIME message, got status $mrc: $(cat "$fixtures/m.err")"; fail=$((fail + 1)); }
+fi
+
 echo "$((checks - fail)) passed, $fail failed"
 exit $((fail > 0))
