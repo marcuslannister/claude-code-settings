@@ -592,6 +592,32 @@ check block-git-destructive.sh allow $'cat <<\'EOF\'\ngit push \\\n --force\nEOF
 check block-env-dump.sh deny $'export \\\n -p'
 check gh-json.sh deny $'gh \\\n pr view 12'
 check gh-json.sh allow $'gh pr view 12 \\\n --json title'
+# A `#` starts a comment at the start of a word: after a blank, and right after `;`, `&`, `|`, `(`, `)`, `<`, `>` too. The comment ends
+# at the newline, so a `\` at its end joins nothing and the next line is a command of its own. (`<` and `>` fit this rule, but bash
+# reads `echo hi >#x` as a syntax error: a comment leaves the redirect with no file. These two checks only pin the scan.)
+check block-git-destructive.sh deny $'git status;# x \\\ngit reset --hard'
+check block-git-destructive.sh deny $'git status &# x \\\ngit reset --hard'
+check block-git-destructive.sh deny $'git status |# x \\\ngit reset --hard'
+check block-git-destructive.sh deny $'(# x \\\ngit reset --hard)'
+check block-git-destructive.sh deny $'(git status)# x \\\ngit reset --hard'
+check block-git-destructive.sh deny $'git status <#x \\\ngit reset --hard'
+check block-git-destructive.sh deny $'git status >#x \\\ngit reset --hard'
+check block-git-destructive.sh deny $'git status;# <<EOF\ngit reset --hard' # a comment holds no heredoc, so the next line is no body
+# A `#` inside a word is no comment, and an escaped blank or `;` ends no word, so the join still happens.
+check block-git-destructive.sh deny $'git push origin#x \\\n --force'
+check block-git-destructive.sh deny $'git push \\ #x \\\n --force'
+seg_has() { # seg_has <command> <segment>: yes when read_command_text gives that segment
+  ( source ./lib.sh; read_command_text "$1"; for s in ${SEGMENTS[@]+"${SEGMENTS[@]}"}; do [[ $s == "$2" ]] && { echo yes; exit; }; done; echo no )
+}
+checks=$((checks + 1)); [ "$(seg_has $'printf ok;# ignored \\\nprintf next' 'printf next')" = yes ] || { echo "FAIL lib.sh: a comment after ';' took the next command"; fail=$((fail + 1)); }
+# In `$'...'` a `\` escapes the next character, so `\'` is data and does not close the quote. A `\` and a newline after the
+# closing quote still join. (`"$'"` is a plain double-quoted string, and `\$'a'` is a `$` and a plain single-quoted string.)
+check block-git-destructive.sh deny $'git push $\'it\\\'s\' \\\n --force'
+check block-git-destructive.sh deny $'git commit -m $\'it\\\'s\' \\\n --amend'
+check block-git-destructive.sh deny $'git push $\'a\\\\\' \\\n --force' # `\\` is a backslash, so the next `'` closes the quote
+check block-git-destructive.sh deny $'git push "$\'" \\\n --force'
+check block-git-destructive.sh deny $'git push \\$\'a\' \\\n --force'
+check block-git-destructive.sh allow $'git push $\'it\\\'s\' \\\n origin main'
 # Write, then run: a body that a later `bash`, `sh`, `.`, `source`, or `./file` runs is a script.
 check block-git-destructive.sh deny $'cat > /tmp/fix.sh <<\'EOF\'\ngit reset --hard origin/main\nEOF\nbash /tmp/fix.sh'
 check block-git-destructive.sh deny $'cat > fix.sh <<\'EOF\' && chmod +x fix.sh && ./fix.sh\ngit reset --hard\nEOF'
