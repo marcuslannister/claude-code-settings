@@ -7,7 +7,16 @@ cd "$(dirname "$0")" || exit 1
 MODERN=./enforce-modern-cli.sh
 fail=0 checks=0
 
+# The jq of the hooks, from the one place: on Windows lib.sh makes `jq` a wrapper that adds -b and puts the direct Scoop jq first. A native jq.exe
+# reads stdin in text mode and drops the CR of a CR LF, so a call that skips the wrapper turns a CR LF fixture into a plain LF (the lint below
+# fails for such a call). Every `jq` in this file is that wrapper.
+source ./lib.sh
 payload() { printf '%s' "$1" | jq -Rsc '{tool_name:"Bash",tool_input:{command:.}}'; } # stdin, not --arg: MSYS rewrites a /usr/bin/... argument for a native jq.exe
+# The encoder must keep a CR: one payload decodes to the bytes it was made from, so a CR LF fixture reaches the hook as CR LF (the text is built
+# outside `$(...)`: Git Bash would drop the CR when it parses the substitution).
+crlf_text=$'a\r\nb'
+checks=$((checks + 1)); crlf_back=$(payload "$crlf_text" | jq -r '.tool_input.command')
+[[ $crlf_back == "$crlf_text" ]] || { echo "FAIL payload(): a CR LF did not survive the round trip, got $(printf %s "$crlf_back" | od -An -c | tr -s ' ')"; fail=$((fail + 1)); }
 
 # Prints the hook's decision, or `none` when it stayed silent or emitted junk.
 verdict() { jq -r '.hookSpecificOutput.permissionDecision // "none"' 2>/dev/null <<<"$1" || echo none; }
@@ -53,7 +62,7 @@ trap 'rm -rf "$fixtures"' EXIT # later traps repeat this; an empty path above wo
 tools=$fixtures/tools bare=$fixtures/bare fj=$fixtures/fj
 mkdir "$tools" "$bare" "$fj" || { echo "FAIL: cannot create the fixture folders"; exit 1; }
 for t in rg fd eza sd; do printf '#!/bin/sh\n' > "$tools/$t"; chmod +x "$tools/$t"; done
-for t in jq dirname cat; do printf '#!/bin/sh\nexec "%s" "$@"\n' "$(command -v "$t")" > "$bare/$t"; chmod +x "$bare/$t"; done
+for t in jq dirname cat; do printf '#!/bin/sh\nexec "%s" "$@"\n' "$(type -P "$t")" > "$bare/$t"; chmod +x "$bare/$t"; done
 
 # Isolate the Anvil probe cache from the real one (/tmp/.anvil-probe-$UID) so these checks never race a
 # live Claude Code session's redirect decisions, and clean up via trap so an interrupted run can't leave
@@ -106,7 +115,7 @@ mkdir "$fixtures/nojq" "$fixtures/nohome"
 # on PATH on Windows, and the jq beside it logs each call and runs the real jq. The no-jq checks must not see it.
 sj=$fixtures/scoop/apps/jq/current
 mkdir -p "$sj" "$fixtures/scoop/shims"; : > "$sj/jq.exe"; chmod +x "$sj/jq.exe"
-printf '#!/bin/sh\necho used >> "%s/jq.log"\nexec "%s" "$@"\n' "$fixtures" "$(command -v jq)" > "$sj/jq"; chmod +x "$sj/jq"
+printf '#!/bin/sh\necho used >> "%s/jq.log"\nexec "%s" "$@"\n' "$fixtures" "$(type -P jq)" > "$sj/jq"; chmod +x "$sj/jq"
 none_out() { # none_out <label> <PATH> <stdin text> [<OSTYPE>]
   checks=$((checks + 1)); gn=$(HOME=$fixtures/nohome OSTYPE=${4:-$OSTYPE} PATH=$2 "$BASH" ./bash-guards.sh <<<"$3" 2>/dev/null); gr=$?
   [ -z "$gn" ] && [ "$gr" -eq 0 ] || { echo "FAIL bash-guards.sh: $1: expected no output and status 0, got status $gr and: $gn"; fail=$((fail + 1)); }
@@ -572,11 +581,21 @@ check block-git-destructive.sh deny $'git push \\\n --force origin main'
 check block-git-destructive.sh deny $'git reset \\\n --hard'
 check block-git-destructive.sh deny $'git commit -m x \\\n --amend'
 check block-git-destructive.sh deny $'git push \\\n  origin \\\n  --force main' # two continuations
-# `\` before CR LF is not a join: bash and zsh keep the CR as an escaped character, and the next line is a command of its
-# own. So the first line hides nothing, and a join would hide the second (`echo x` would take `git reset --hard`).
-check block-git-destructive.sh deny $'echo x \\\r\ngit reset --hard'
-check block-git-destructive.sh deny $'git status \\\r\n  \\\r\ngit reset --hard'
-check block-git-destructive.sh allow $'git push \\\r\n  --force origin main' # runs `git push CR`, then the command `--force`: nothing is forced
+# `\` before CR LF: the answer follows the bash that runs the suite, and crlf_joins is read from a fresh "$BASH" (the text is built in a
+# variable, not inside `$(...)`: Git Bash would drop the CR when it parses the substitution).
+#   - Mac and Linux: not a join. bash and zsh keep the CR as an escaped character, and the next line is a command of its own. So the
+#     first line hides nothing, and a join would hide the second (`echo x` would take `git reset --hard`).
+#   - Git Bash (msys and cygwin): a join. It drops every CR of the text it parses, so `git push \` CR LF `--force` is `git push --force`,
+#     and a guard that did not join would miss the flag. scan_row below pins that strip_heredocs agrees with the bash on each platform.
+crlf_cmd=$'printf \'<%s>\' x \\\r\nprintf next'
+crlf_out=$("$BASH" -c "$crlf_cmd" 2>&1)
+case $crlf_out in
+  '<x><printf><next>') crlf_joins=1 cr_a=allow cr_b=allow cr_c=deny ;;
+  *) crlf_joins=0 cr_a=deny cr_b=deny cr_c=allow ;; # `git push CR` runs, then the command `--force`: nothing is forced
+esac
+check block-git-destructive.sh $cr_a $'echo x \\\r\ngit reset --hard'
+check block-git-destructive.sh $cr_b $'git status \\\r\n  \\\r\ngit reset --hard'
+check block-git-destructive.sh $cr_c $'git push \\\r\n  --force origin main'
 check block-git-destructive.sh allow $'git push \\\n  origin main' # a safe command split by `\` is not blocked
 check block-git-destructive.sh allow $'git commit -m x \\\n  --no-edit'
 # Not every `\` and newline is a join. `\\` is a backslash, so the newline after it ends the command; a comment does
@@ -621,23 +640,78 @@ check block-git-destructive.sh allow $'git push $\'it\\\'s\' \\\n origin main'
 # `$$` is one expansion (the process ID), so a quote after it is a plain single quote and the `\` before the closing `'` is data.
 check block-git-destructive.sh deny $'git push $$\'x\\\' \\\n --force'
 check block-git-destructive.sh deny $'git push $$$\'x\' \\\n --force' # `$$`, then `$'x'`
-# The `)` that ends `$(...)`, `$((...))`, `<(...)` or `>(...)` is inside a word, so a `#` after it is no comment and the `\` and newline join
-# (a `)` that ends a subshell is a boundary: the `#` after it starts a comment, and the next line is a command). The join is read from the
-# text that strip_heredocs gives back: the splitter cuts a command at every `(` and `)`, so a flag after `$(...)` is a segment of its own that
-# no guard reads, with or without a continuation (`git push $(printf origin) --force` answers allow on the base too).
-scan_lines() { # scan_lines <command>: the number of lines strip_heredocs gives back (a join takes a line away)
-  ( source ./lib.sh; out=$(strip_heredocs "$1"); n=0; while IFS= read -r _; do n=$((n + 1)); done <<<"$out"; echo "$n" )
+# The scan against real bash. Each row is a harmless `printf` command that ends in `\` and a newline. A fresh `"$BASH"` (the bash that runs this
+# suite, so /bin/bash 3.2 compares with 3.2) runs it, and bash shows if the `\` and newline joined: `<x#tag><joined>` is a join, `anext` is not.
+# strip_heredocs must give back the command text itself: with the one `\` and newline taken out for a join (the first word of the row is `join`),
+# and the same text for no join (`keep`: a `#` comment ended at the `\`). The text is compared with its newlines, so an extra or a moved character fails.
+# This is the place to change the scan: add a row. Rules, from the rows below:
+#   - `$$` is one expansion. The `)` that ends `$(...)`, `$((...))`, `<(...)` or `>(...)` is inside a word, so a `#` after it is no comment.
+#   - The `)` that closes a subshell or a case pattern, or a blank before the `#`, is a boundary: the `#` starts a comment, and the next line is a command.
+#   - `()` after a name (or after `function name`) declares a function, so its `)` ends the word. `x=(1 2)#z` is one word.
+#   - On Mac and Linux a `\` before CR LF is not a join: bash keeps the CR as an escaped character, and the next line is a command of its own.
+#     Git Bash drops every CR, so there it is a join (see crlf_joins above).
+# The join is read from the text that strip_heredocs gives back, not from a guard answer: the splitter cuts a command at every `(` and `)`, so a
+# flag after `$(...)` is a segment of its own that no guard reads, with or without a continuation (`git push $(printf origin) --force` is allowed on the base too).
+scan_text() { # scan_text <command> [OSTYPE]: the text that strip_heredocs gives back
+  ( [[ -n ${2:-} ]] && OSTYPE=$2; strip_heredocs "$1" )
 }
-for c in $'git push $(printf origin)#x \\\n --force' $'git push $((1+2))#x \\\n --force' $'git push $(printf $(printf origin))#x \\\n --force' \
-  $'git push $( (printf origin) )#x \\\n --force' $'git push <(true)#x \\\n --force' $'git push >(true)#x \\\n --force' \
-  $'x=(1 2)#z git push \\\n --force' $'git push $$\'x\\\' \\\n --force'; do
-  checks=$((checks + 1)); gn=$(scan_lines "$c")
-  [ "$gn" = 1 ] || { echo "FAIL lib.sh: strip_heredocs left $gn lines, so the \`\\\` and newline did not join: $c"; fail=$((fail + 1)); }
-done
-for c in $'(git status)# x \\\ngit reset --hard' $'git status | (cat)# x \\\ngit reset --hard' $'git push $(printf origin) #x \\\ngit reset --hard' \
-  $'f()# note \\\n{ git reset --hard; }; f' $'function f()# note \\\n{ git reset --hard; }; f'; do
-  checks=$((checks + 1)); gn=$(scan_lines "$c")
-  [ "$gn" = 2 ] || { echo "FAIL lib.sh: strip_heredocs left $gn lines, but the \`#\` starts a comment and the next line is a command: $c"; fail=$((fail + 1)); }
+nl=$'\n' bs_nl='\'$'\n'
+scan_row() { # scan_row <join|keep> <what bash prints> <label> <command>
+  local bo gt want=$4
+  checks=$((checks + 1))
+  bo=$("$BASH" -c "$4" 2>&1); bo=${bo//[0-9]/}; bo=${bo//$'\r'/\\r}; bo=${bo//$'\n'/\~} # no digits (the process ID of `$$`, /dev/fd/N); `~` is a newline
+  gt=$(scan_text "$4")
+  ((crlf_joins)) && want=${want//$'\r'/} # Git Bash never sees a CR
+  [[ $1 == join ]] && want=${want/"$bs_nl"/}
+  if [[ $bo != "$2" ]]; then echo "FAIL bash $BASH_VERSION: $3: bash prints $bo, the row expects $2: $4"; fail=$((fail + 1))
+  elif [[ $gt != "$want" ]]; then echo "FAIL lib.sh: $3: bash prints $bo ($1), but strip_heredocs gave back [${gt//$'\n'/\~}], expected [${want//$'\n'/\~}]"; fail=$((fail + 1)); fi
+}
+# `$$` is one expansion
+scan_row join '<x\><joined>'  '$$ then a quote'                 "printf '<%s>' \$\$'x\\' \\${nl} joined"
+scan_row join '<x><joined>'   '$$ and $'"'...'" "printf '<%s>' \$\$\$'x' \\${nl} joined"
+scan_row join '<#x><joined>'  '$$ then a word'                  "printf '<%s>' \$\$#x \\${nl} joined"
+# the `)` that ends an expansion is inside a word, so a `#` after it is no comment
+scan_row join '<x#tag><joined>'      '$(...)'                    "printf '<%s>' \$(printf x)#tag \\${nl} joined"
+scan_row join '<#tag><joined>'       '$((...))'                  "printf '<%s>' \$((1+2))#tag \\${nl} joined"
+scan_row join '<#tag><joined>'       '$((...)) with parentheses' "printf '<%s>' \$(( (1+2)*3 ))#tag \\${nl} joined"
+scan_row join '<x#tag><joined>'      '$( (...) )'                "printf '<%s>' \$( (printf x) )#tag \\${nl} joined"
+scan_row join '<x#tag><joined>'      '$($(...))'                 "printf '<%s>' \$(printf \$(printf x))#tag \\${nl} joined"
+scan_row join '<x#tag><joined>'      '$(...) with a comment in it' "printf '<%s>' \$(# c${nl}printf x)#tag \\${nl} joined"
+scan_row join '</dev/fd/#x><joined>' '<(...)'                    "printf '<%s>' <(true)#x \\${nl} joined"
+scan_row join '</dev/fd/#x><joined>' '>(...)'                    "printf '<%s>' >(true)#x \\${nl} joined"
+scan_row join '<x#tag><joined>'      'backticks'                 "printf '<%s>' \`printf x\`#tag \\${nl} joined"
+scan_row join '<x#tag><joined>'      '"$(...)" in double quotes' "printf '<%s>' \"\$(printf x)\"#tag \\${nl} joined"
+scan_row join '<joined>'             'x=(1 2) is one word'       "x=(1 2)#z printf '<%s>' \\${nl} joined"
+# a `)` that closes a subshell or a case pattern, or a blank before the `#`, stays a boundary: the `#` starts a comment
+scan_row keep 'anext'   'subshell'              "(printf a)# x \\${nl}printf next"
+scan_row keep 'anext'   'subshell in a pipe'    "printf a | (cat)# x \\${nl}printf next"
+scan_row keep '<x>next' '$(...) and a blank'    "printf '<%s>' \$(printf x) #tag \\${nl}printf next"
+scan_row keep 'a'       'case pattern'          "case x in x)#c \\${nl} printf a;; esac"
+scan_row keep 'anext'   'esac and a blank'      "case x in x) printf a;; esac # c \\${nl}printf next"
+# `()` after a name declares a function, so its `)` ends the word and the `#` starts a comment (the body is the next line)
+scan_row keep 'ok' 'function f()'               "f()# note \\${nl}{ printf ok; }; f"
+scan_row keep 'ok' 'function keyword'           "function f()# note \\${nl}{ printf ok; }; f"
+scan_row keep 'ok' 'function with an if body'   "f()# note \\${nl}if printf ok; then :; fi; f"
+scan_row keep 'ok' 'function, blank before #'   "f() # note \\${nl}{ printf ok; }; f"
+# `\` before CR LF (crlf_cmd, set before the guard checks above). Mac and Linux: bash escapes the CR, not the LF. The CR is a word of its own
+# (`<\r>`), and `printf next` is a command of its own. Git Bash drops the CR, so the `\` and the LF join (`<printf>` is an argument of the first printf).
+if ((crlf_joins)); then scan_row join '<x><printf><next>' 'backslash, CR, LF (Git Bash)' "$crlf_cmd"
+else scan_row keep '<x><\r>next' 'backslash, CR, LF' "$crlf_cmd"; fi
+# A CR that is not before an LF: Git Bash drops it too (a scan that took only the CR before an LF would keep it), Mac and Linux keep it.
+lone_cmd=$'printf \'<%s>\' a\rb'
+if ((crlf_joins)); then scan_row keep '<ab>' 'a lone CR (Git Bash)' "$lone_cmd"
+else scan_row keep '<a\rb>' 'a lone CR' "$lone_cmd"; fi
+# Every system also runs the scan as each shell reads it (OSTYPE picks the rule in lib.sh), so a Mac run covers the Git Bash rule and the reverse.
+# The expected texts are written out: Git Bash drops the CR (and joins), Mac and Linux give the command back as it is.
+for ot in msys cygwin darwin linux-gnu; do
+  case $ot in
+    msys | cygwin) w_crlf="printf '<%s>' x printf next" w_lone="printf '<%s>' ab" ;;
+    *) w_crlf=$crlf_cmd w_lone=$lone_cmd ;;
+  esac
+  checks=$((checks + 1)); gt=$(scan_text "$crlf_cmd" "$ot")
+  [[ $gt == "$w_crlf" ]] || { echo "FAIL lib.sh: OSTYPE=$ot: \`\\\` CR LF: strip_heredocs gave back [${gt//$'\n'/\~}], expected [${w_crlf//$'\n'/\~}]"; fail=$((fail + 1)); }
+  checks=$((checks + 1)); gt=$(scan_text "$lone_cmd" "$ot")
+  [[ $gt == "$w_lone" ]] || { echo "FAIL lib.sh: OSTYPE=$ot: a lone CR: strip_heredocs gave back [${gt//$'\n'/\~}], expected [${w_lone//$'\n'/\~}]"; fail=$((fail + 1)); }
 done
 check block-git-destructive.sh deny $'git status | (cat)# x \\\ngit reset --hard'
 # `()` after a name declares a function, so its `)` ends the word: a `#` after it starts a comment, and the body on the next line is a
@@ -863,6 +937,18 @@ for f in *.sh ../status-line/*.sh; do
     echo "FAIL $f: cuts BASH_SOURCE at the last slash with no fallback for a bare script name"; fail=$((fail + 1))
   fi
 done
+# Lint: no script calls jq around the wrapper of lib.sh (on Windows it adds -b, and the Scoop jq is first on PATH). A call that skips it is
+# `command jq`, a path to jq, `jq.exe`, or `$jqb`, and it turns a CR LF into a plain LF on a native jq.exe (Hooks CI run 46820374550). This is
+# every script of hooks/ and status-line/, test-hooks.sh too. A comment line is no call; the one allowed place is the wrapper line of lib.sh.
+# The patterns are written so that their own lines do not match them. A variable that holds a path to jq (a stand-in in a fixture) is not caught.
+cmdpos='(^|[;&|({`]|[$][(]|exec[[:space:]])[[:space:]]*' # where a command starts
+jq_bypass="(^|[^[:alnum:]_-])command[[:space:]]+jq([[:space:]]|\$)|[\$][{]?jqb|${cmdpos}\"?[^[:space:];&|(\`]*/jq([.]exe)?\"?([[:space:]]|\$)|${cmdpos}jq[.]exe([[:space:]]|\$)"
+for f in *.sh ../status-line/*.sh; do
+  checks=$((checks + 1))
+  hits=$(grep -nE -- "$jq_bypass" "$f" | grep -vE '^[0-9]+:[[:space:]]*#')
+  [[ ${f##*/} == lib.sh ]] && hits=$(grep -vE '^[0-9]+:  jq\(\) \{ [c]ommand jq -b "\$@"; \}$' <<<"$hits")
+  [[ -z $hits ]] || { echo "FAIL $f: calls jq without the wrapper of lib.sh: ${hits//$'\n'/ | }"; fail=$((fail + 1)); }
+done
 # settings.json: the one bash-guards.sh entry has timeout 10. The old guards had 5 on two of the six, and one process now does all six.
 checks=$((checks + 1)); gt=$(jq -r '[.hooks.PreToolUse[].hooks[] | select(.command | contains("bash-guards.sh")) | .timeout] | join(",")' ../settings.json)
 [ "$gt" = 10 ] || { echo "FAIL settings.json: expected one bash-guards.sh entry with timeout 10, got [$gt]"; fail=$((fail + 1)); }
@@ -875,7 +961,7 @@ sl=../status-line/context-bar.sh slh=$fixtures/sl
 mkdir -p "$slh/home" "$slh/tmp" "$slh/bin" "$slh/crlf"
 printf '#!/bin/sh\n: > "%s/ran"\n' "$slh" > "$slh/bin/pwn"; chmod +x "$slh/bin/pwn"
 printf '%s\n' '{"message":{"usage":{"input_tokens":40000}}}' > "$slh/tr.jsonl"
-real_jq=$(command -v jq)
+real_jq=$(type -P jq) # type -P, not command -v: on Windows `jq` is a function here (the wrapper of lib.sh), and a stand-in that runs "jq" would run itself
 cat > "$slh/crlf/jq" <<EOF
 #!/bin/bash
 # a native jq.exe: CRLF at the end of every output line, unless -b is given
