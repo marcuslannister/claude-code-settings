@@ -430,6 +430,8 @@ redirect_decision allow Bash '{"command":"git log -3 | head -1 >> /tmp/log.txt"}
 redirect_decision deny  Bash '{"command":"git status --porcelain 2>/dev/null | wc -l"}'
 # Global options must not hide the subcommand.
 redirect_decision deny  Bash '{"command":"git --no-pager diff"}'
+redirect_decision deny  Bash '{"command":"git \\\n status"}' # `\` and a newline join the lines, so the read is whole
+redirect_decision deny  Bash '{"command":"git status \\\n --short"}'
 redirect_decision deny  Bash '{"command":"git -C /tmp/repo status --porcelain"}'
 redirect_decision deny  Bash '{"command":"git -c color.ui=never log -3"}'
 redirect_decision deny  Bash '{"command":"git -C /tmp/repo branch"}'
@@ -565,6 +567,31 @@ check block-git-destructive.sh deny $'cat <<\'EOF\' \\\n  | ssh h bash -s\ngit r
 check block-env-dump.sh allow $'cat >> notes \\\n  <<\'EOF\'\nset\nenv\nEOF'
 check block-env-dump.sh deny $'cat >> notes \\\n  <<\'EOF\'\nset\nEOF\nenv'
 check block-git-destructive.sh deny $'git push \\\n  --force <<\'EOF\'\nx\nEOF'
+# The join does not need a heredoc: a flag on the next line is still the flag of the command (Kanzo #97).
+check block-git-destructive.sh deny $'git push \\\n --force origin main'
+check block-git-destructive.sh deny $'git reset \\\n --hard'
+check block-git-destructive.sh deny $'git commit -m x \\\n --amend'
+check block-git-destructive.sh deny $'git push \\\n  origin \\\n  --force main' # two continuations
+# `\` before CR LF is not a join: bash and zsh keep the CR as an escaped character, and the next line is a command of its
+# own. So the first line hides nothing, and a join would hide the second (`echo x` would take `git reset --hard`).
+check block-git-destructive.sh deny $'echo x \\\r\ngit reset --hard'
+check block-git-destructive.sh deny $'git status \\\r\n  \\\r\ngit reset --hard'
+check block-git-destructive.sh allow $'git push \\\r\n  --force origin main' # runs `git push CR`, then the command `--force`: nothing is forced
+check block-git-destructive.sh allow $'git push \\\n  origin main' # a safe command split by `\` is not blocked
+check block-git-destructive.sh allow $'git commit -m x \\\n  --no-edit'
+# Not every `\` and newline is a join. `\\` is a backslash, so the newline after it ends the command; a comment does
+# not continue; single quotes keep the newline (the text stays data); a heredoc body that nothing runs is data.
+check block-git-destructive.sh deny $'echo \\\\\ngit reset --hard'
+check block-git-destructive.sh deny $'# note \\\ngit reset --hard'
+check block-git-destructive.sh deny $'echo \'a \\\n b\'\ngit reset --hard'
+check block-git-destructive.sh allow $'git commit -m \'x \\\n --amend\''
+check block-git-destructive.sh allow $'git commit -m "x \\\n --amend"'
+check block-git-destructive.sh deny $'git commit -m "a \\\n b" --amend' # double quotes join, and the flag after them counts
+check block-git-destructive.sh allow $'cat <<\'EOF\'\ngit push \\\n --force\nEOF'
+# The other guards read through the same splitter.
+check block-env-dump.sh deny $'export \\\n -p'
+check gh-json.sh deny $'gh \\\n pr view 12'
+check gh-json.sh allow $'gh pr view 12 \\\n --json title'
 # Write, then run: a body that a later `bash`, `sh`, `.`, `source`, or `./file` runs is a script.
 check block-git-destructive.sh deny $'cat > /tmp/fix.sh <<\'EOF\'\ngit reset --hard origin/main\nEOF\nbash /tmp/fix.sh'
 check block-git-destructive.sh deny $'cat > fix.sh <<\'EOF\' && chmod +x fix.sh && ./fix.sh\ngit reset --hard\nEOF'

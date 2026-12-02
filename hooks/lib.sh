@@ -184,7 +184,8 @@ runs_script() {
 #   - it is unquoted (`<<EOF`) and expands, so a line with `$` or a backtick stays.
 # QUIET is an optional ERE. An opening line that matches it writes to a file, so its body is
 # dropped whatever runs later (block-secret-file-read: a body that is written prints nothing).
-# A `\` that ends a line joins the next line first, as bash does, so the opening line is whole.
+# A `\` that ends a line joins the next line first, as bash does (outside single quotes, and in a command
+# with no heredoc too), so the opening line is whole and read_command_text never splits a command at it.
 # The end word is the word without its quotes (`E"O"F` ends at `EOF`). The scan skips quoted text,
 # comments, and `<<<`. Like bash, it treats a heredoc with no end word as running to the end.
 # shortcut: a heredoc inside `bash -c '...'` keeps its body (it may still block), and
@@ -193,7 +194,9 @@ runs_script() {
 strip_heredocs() {
   local c=$1 quiet=${2:-} keepall=0 sq="'" pass q pend out outside line nxt t rec mode end w i ch rest
   local open=$'^<<(-?)[[:space:]]*(([A-Za-z_]|\'[^\']*\'|"[^"]*"|\\\\.)([^[:space:];&|()<>\'"\\\\`$]|\'[^\']*\'|"[^"]*"|\\\\.)*)'
-  [[ $c == *'<<'* ]] || { printf '%s' "$c"; return; }
+  # The scan is also the one place where `\` and a newline join (read_command_text splits at a newline), so it runs
+  # for a continuation too, not only for a heredoc: `git push \` and `--force` on the next line were two commands.
+  [[ $c == *'<<'* || $c == *'\'$'\n'* ]] || { printf '%s' "$c"; return; }
   for pass in 1 2; do
     q="" pend="" out="" outside=""
     while IFS= read -r line || [[ -n $line ]]; do
@@ -212,6 +215,8 @@ strip_heredocs() {
         if [[ $q == "'" ]]; then
           [[ $ch == "'" ]] && q=
         elif [[ $ch == '\' ]]; then
+          # `\` before CR LF does not join: bash (and zsh) keep the CR as an escaped character, and the next line is a
+          # command of its own. A join would hide it: `echo x \` CR LF `git reset --hard` would read as one echo.
           if ((i == ${#line} - 1)) && { IFS= read -r nxt || [[ -n $nxt ]]; }; then
             line=${line:0:i}$nxt
             i=$((i - 1))
@@ -246,7 +251,8 @@ strip_heredocs() {
       out+=$line$'\n'
       outside+=$line$'\n'
     done <<<"$c"
-    if ((pass == 1)) && runs_script "$outside"; then keepall=1; else break; fi
+    # Pass 2 only changes how a heredoc body is kept, so a command with no `<<` has nothing to redo.
+    if ((pass == 1)) && [[ $c == *'<<'* ]] && runs_script "$outside"; then keepall=1; else break; fi
   done
   printf '%s' "${out%$'\n'}"
 }
