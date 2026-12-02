@@ -659,6 +659,64 @@ for c in 'git status' 'git -C /tmp/r log -3 | head' 'git status; git reset --har
   same_six "$tools:$PATH" "$(payload "$c")"
 done
 
+# bash-guards.sh tests its patterns in the shell (arg, argi, rxi); the scripts run `grep -E`. Each check below runs the reference
+# script and the six-guard comparison (same_six), so a pattern that reads differently fails. They cover the points where `[[ =~ ]]`
+# and grep can differ. CI runs this file on macOS, Linux, and Git Bash, which have three different regcomp.
+# 1. `\b` is written out. A word character after the subcommand is no boundary; the end, a space, and `-` are.
+for c in 'git restore' 'git rebase' 'git clean' 'git filter-branch' 'git filter-repo' 'git worktree' 'git restore.' 'git reset--hard' \
+  'git commit--amend' 'git commit-tree --amend' 'git clean-x' 'git checkout -f' 'git checkout --force' 'git checkout -f-x' \
+  'git checkout x -- y' 'git config get-all core.hooksPath x' 'git config getx core.hooksPath' 'git config-core.hooksPath x' 'git push--force' 'git push -f'; do
+  check block-git-destructive.sh deny "$c"
+done
+for c in 'git commit' 'git push' 'git resetx --hard' 'git reset2 --hard' 'git reset_ --hard' 'git restorex .' 'git rebasex' 'git cleanx -fd' \
+  'git commitx --amend' 'git commit_x --amend' 'git worktreex add y' 'git filter-branchx' 'git filter-repox' 'git pushx --force' \
+  'git checkoutx -f' 'git checkout2 -- .' 'git checkout -fx' 'git checkout --forced' 'git configcore.hooksPath x' \
+  'git rebase--continue' 'git clean --dry-run' 'git clean -n -d' 'git clean -n-d' 'git config get core.hooksPath' 'git config --list core.hooksPath' \
+  'git config --get-all core.hooksPath'; do
+  check block-git-destructive.sh allow "$c"
+done
+check block-git-destructive.sh deny 'git clean -nd'; check block-git-destructive.sh deny 'git clean -dn'
+check gh-json.sh deny 'gh pr view'; check gh-json.sh deny 'gh pr list'; check gh-json.sh deny 'gh search prs'; check gh-json.sh deny 'gh api repos/o/r --paginate'
+check gh-json.sh deny 'gh api--paginate repos/o/r'; check gh-json.sh deny 'gh run view 1 --logs'; check gh-json.sh deny 'gh pr view 1 --jso'
+check gh-json.sh allow 'gh pr viewer 1'; check gh-json.sh allow 'gh pr lists'; check gh-json.sh allow 'gh search prsx'; check gh-json.sh allow 'gh apix --paginate'
+check gh-json.sh allow 'gh pr view 1 --json'; check gh-json.sh allow 'gh pr view 1 --json=number'; check gh-json.sh allow 'gh run view 1 --log-failed'
+check gh-json.sh allow 'gh api repos/o/r/issues'
+# 2. A newline. grep read one line at a time, and `^` and `$` of `[[ =~ ]]` are the ends of the string, so the segments must hold no
+# newline: read_command_text splits there. The raw command can hold one; a quote on the next line is not after the key.
+nl_segments() { # nl_segments <command>: the number of segments that hold a newline
+  ( source ./lib.sh; read_command_text "$1"; n=0; for s in ${SEGMENTS[@]+"${SEGMENTS[@]}"}; do [[ $s == *$'\n'* ]] && n=$((n + 1)); done; echo "$n" )
+}
+for c in $'git status\nreset --hard' $'git commit -m "a\nb" --amend' $'git commit -m x \\\n  --amend' $'git log \\\n  -1' $'echo "a\nb"; git clean -fd' \
+  $'cat <<EOF\ngit reset --hard\nEOF' $'git push\r\norigin' $'bash -c \'git status\ngit reset --hard\'' $'git a\n\n b\n' $'git config core.hooksPath\n"x"'; do
+  checks=$((checks + 1)); gn=$(nl_segments "$c")
+  [ "$gn" = 0 ] || { echo "FAIL lib.sh: read_command_text left $gn segments with a newline, so arg and argi would read one line: $c"; fail=$((fail + 1)); }
+done
+check block-git-destructive.sh allow $'git status\nreset --hard'; check block-git-destructive.sh deny $'git commit -m "a\nb" --amend'
+check block-git-destructive.sh allow $'git config core.hooksPath\n"x"'; check block-git-destructive.sh allow $'echo "a"\ngit config core.hooksPath'
+check block-git-destructive.sh deny $'git config core.hooksPath "x"\ngit status'
+# 3. `rxi` ignores case for a git config key (the first four checks) and puts `nocasematch` back, or `case` and `==` of the later
+# guards would ignore it too. In each later check, an earlier git segment runs rxi, then a word matches only when case is ignored.
+check block-git-destructive.sh deny 'git CONFIG core.hooksPath x'; check block-git-destructive.sh deny 'git -c CORE.HOOKSPATH=x status'
+check block-git-destructive.sh deny 'git config CORE.HOOKSPATH "x y"'; check block-git-destructive.sh deny 'git ConFig --global Core.HooksPath x'
+check block-git-destructive.sh allow 'git status; git push -F origin main'; check block-git-destructive.sh allow 'git status && git push --FORCE origin main'
+check block-git-destructive.sh deny 'git status; git commit -f -n'; check block-git-destructive.sh allow 'git status; git commit -N x'
+check block-git-destructive.sh allow 'git status; git commit --NO-VERIFY -m x'; check block-git-destructive.sh allow 'git config core.hooksPath; git push -F o'
+decision allow 'git status; ENV'; decision allow 'git status; PRINTF $MY_TOKEN'; decision allow 'git status; GREP x f'
+check block-env-dump.sh allow 'git status; EXPORT'; check block-secret-file-read.sh allow 'git status; CAT .env'
+check gh-json.sh allow 'git status; gh API --paginate x'; check gh-json.sh allow 'git status; gh PR view 1'
+# 4. A pattern that starts with `-` (grep needed `--`): `--paginate` and `--json`, tested above and in the gh-json.sh checks.
+# 5. No guard starts grep: this is the whole point of the change. A grep that logs stands first on PATH.
+gl=$fixtures/greplog; mkdir "$gl"
+printf '#!/bin/sh\necho x >> "%s/grep.log"\nexec "%s" "$@"\n' "$fixtures" "$(command -v grep)" > "$gl/grep"; chmod +x "$gl/grep"
+nogrep() { # nogrep <command>: bash-guards.sh answers it without starting grep
+  checks=$((checks + 1)); rm -f "$fixtures/grep.log"
+  PATH="$gl:$PATH" "$BASH" ./bash-guards.sh <<<"$(payload "$1")" > /dev/null 2>&1
+  [ ! -s "$fixtures/grep.log" ] || { echo "FAIL bash-guards.sh: started grep for: $1"; fail=$((fail + 1)); }
+}
+nogrep 'git add -A && git commit -m "feat: x" && git push origin main'; nogrep 'git config core.hooksPath "x"'; nogrep 'git config --get core.hooksPath'
+nogrep 'git -c core.hooksPath=x commit -m y'; nogrep 'git worktree remove .claude/worktrees/a'; nogrep 'git checkout -- .'; nogrep 'git clean -n'
+nogrep 'gh pr view 1 --json title'; nogrep 'gh api --paginate x'; nogrep 'gh run view 1 --log'
+
 # lib.sh: frontmatter_already_manual is true only when the awk pass of the lean hooks would find nothing to do.
 fm=$fixtures/fm.md
 frontmatter() { # frontmatter <expected: yes|no> <file content>
