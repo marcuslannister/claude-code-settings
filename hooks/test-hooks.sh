@@ -621,24 +621,57 @@ check block-git-destructive.sh allow $'git push $\'it\\\'s\' \\\n origin main'
 # `$$` is one expansion (the process ID), so a quote after it is a plain single quote and the `\` before the closing `'` is data.
 check block-git-destructive.sh deny $'git push $$\'x\\\' \\\n --force'
 check block-git-destructive.sh deny $'git push $$$\'x\' \\\n --force' # `$$`, then `$'x'`
-# The `)` that ends `$(...)`, `$((...))`, `<(...)` or `>(...)` is inside a word, so a `#` after it is no comment and the `\` and newline join
-# (a `)` that ends a subshell is a boundary: the `#` after it starts a comment, and the next line is a command). The join is read from the
-# text that strip_heredocs gives back: the splitter cuts a command at every `(` and `)`, so a flag after `$(...)` is a segment of its own that
-# no guard reads, with or without a continuation (`git push $(printf origin) --force` answers allow on the base too).
+# The scan against real bash. Each row is a harmless `printf` command that ends in `\` and a newline. A fresh `"$BASH"` (the bash that runs this
+# suite, so /bin/bash 3.2 compares with 3.2) runs it, and bash shows if the `\` and newline joined: `<x#tag><joined>` is a join, `anext` is not.
+# strip_heredocs must agree. Its line count is the raw line count minus the joins (1 for a join, 2 when a `#` comment ended at the `\`).
+# This is the place to change the scan: add a row. Rules, from the rows below:
+#   - `$$` is one expansion. The `)` that ends `$(...)`, `$((...))`, `<(...)` or `>(...)` is inside a word, so a `#` after it is no comment.
+#   - The `)` that closes a subshell or a case pattern, or a blank before the `#`, is a boundary: the `#` starts a comment, and the next line is a command.
+#   - `()` after a name (or after `function name`) declares a function, so its `)` ends the word. `x=(1 2)#z` is one word.
+#   - A `\` before CR LF is not a join: bash keeps the CR as an escaped character, and the next line is a command of its own.
+# The join is read from the text that strip_heredocs gives back, not from a guard answer: the splitter cuts a command at every `(` and `)`, so a
+# flag after `$(...)` is a segment of its own that no guard reads, with or without a continuation (`git push $(printf origin) --force` is allowed on the base too).
 scan_lines() { # scan_lines <command>: the number of lines strip_heredocs gives back (a join takes a line away)
   ( source ./lib.sh; out=$(strip_heredocs "$1"); n=0; while IFS= read -r _; do n=$((n + 1)); done <<<"$out"; echo "$n" )
 }
-for c in $'git push $(printf origin)#x \\\n --force' $'git push $((1+2))#x \\\n --force' $'git push $(printf $(printf origin))#x \\\n --force' \
-  $'git push $( (printf origin) )#x \\\n --force' $'git push <(true)#x \\\n --force' $'git push >(true)#x \\\n --force' \
-  $'x=(1 2)#z git push \\\n --force' $'git push $$\'x\\\' \\\n --force'; do
-  checks=$((checks + 1)); gn=$(scan_lines "$c")
-  [ "$gn" = 1 ] || { echo "FAIL lib.sh: strip_heredocs left $gn lines, so the \`\\\` and newline did not join: $c"; fail=$((fail + 1)); }
-done
-for c in $'(git status)# x \\\ngit reset --hard' $'git status | (cat)# x \\\ngit reset --hard' $'git push $(printf origin) #x \\\ngit reset --hard' \
-  $'f()# note \\\n{ git reset --hard; }; f' $'function f()# note \\\n{ git reset --hard; }; f'; do
-  checks=$((checks + 1)); gn=$(scan_lines "$c")
-  [ "$gn" = 2 ] || { echo "FAIL lib.sh: strip_heredocs left $gn lines, but the \`#\` starts a comment and the next line is a command: $c"; fail=$((fail + 1)); }
-done
+nl=$'\n'
+scan_row() { # scan_row <lines that strip_heredocs gives back> <what bash prints> <label> <command>
+  local bo gn
+  checks=$((checks + 1))
+  bo=$("$BASH" -c "$4" 2>&1); bo=${bo//[0-9]/}; bo=${bo//$'\r'/\\r}; bo=${bo//$'\n'/\~} # no digits (the process ID of `$$`, /dev/fd/N); `~` is a newline
+  gn=$(scan_lines "$4")
+  if [[ $bo != "$2" ]]; then echo "FAIL bash $BASH_VERSION: $3: bash prints $bo, the row expects $2: $4"; fail=$((fail + 1))
+  elif [[ $gn != "$1" ]]; then echo "FAIL lib.sh: $3: strip_heredocs left $gn lines, but bash prints $bo ($1 lines): $4"; fail=$((fail + 1)); fi
+}
+# `$$` is one expansion
+scan_row 1 '<x\><joined>'  '$$ then a quote'                 "printf '<%s>' \$\$'x\\' \\${nl} joined"
+scan_row 1 '<x><joined>'   '$$ and $'"'...'" "printf '<%s>' \$\$\$'x' \\${nl} joined"
+scan_row 1 '<#x><joined>'  '$$ then a word'                  "printf '<%s>' \$\$#x \\${nl} joined"
+# the `)` that ends an expansion is inside a word, so a `#` after it is no comment
+scan_row 1 '<x#tag><joined>'      '$(...)'                    "printf '<%s>' \$(printf x)#tag \\${nl} joined"
+scan_row 1 '<#tag><joined>'       '$((...))'                  "printf '<%s>' \$((1+2))#tag \\${nl} joined"
+scan_row 1 '<#tag><joined>'       '$((...)) with parentheses' "printf '<%s>' \$(( (1+2)*3 ))#tag \\${nl} joined"
+scan_row 1 '<x#tag><joined>'      '$( (...) )'                "printf '<%s>' \$( (printf x) )#tag \\${nl} joined"
+scan_row 1 '<x#tag><joined>'      '$($(...))'                 "printf '<%s>' \$(printf \$(printf x))#tag \\${nl} joined"
+scan_row 2 '<x#tag><joined>'      '$(...) with a comment in it' "printf '<%s>' \$(# c${nl}printf x)#tag \\${nl} joined"
+scan_row 1 '</dev/fd/#x><joined>' '<(...)'                    "printf '<%s>' <(true)#x \\${nl} joined"
+scan_row 1 '</dev/fd/#x><joined>' '>(...)'                    "printf '<%s>' >(true)#x \\${nl} joined"
+scan_row 1 '<x#tag><joined>'      'backticks'                 "printf '<%s>' \`printf x\`#tag \\${nl} joined"
+scan_row 1 '<x#tag><joined>'      '"$(...)" in double quotes' "printf '<%s>' \"\$(printf x)\"#tag \\${nl} joined"
+scan_row 1 '<joined>'             'x=(1 2) is one word'       "x=(1 2)#z printf '<%s>' \\${nl} joined"
+# a `)` that closes a subshell or a case pattern, or a blank before the `#`, stays a boundary: the `#` starts a comment
+scan_row 2 'anext'   'subshell'              "(printf a)# x \\${nl}printf next"
+scan_row 2 'anext'   'subshell in a pipe'    "printf a | (cat)# x \\${nl}printf next"
+scan_row 2 '<x>next' '$(...) and a blank'    "printf '<%s>' \$(printf x) #tag \\${nl}printf next"
+scan_row 2 'a'       'case pattern'          "case x in x)#c \\${nl} printf a;; esac"
+scan_row 2 'anext'   'esac and a blank'      "case x in x) printf a;; esac # c \\${nl}printf next"
+# `()` after a name declares a function, so its `)` ends the word and the `#` starts a comment (the body is the next line)
+scan_row 2 'ok' 'function f()'               "f()# note \\${nl}{ printf ok; }; f"
+scan_row 2 'ok' 'function keyword'           "function f()# note \\${nl}{ printf ok; }; f"
+scan_row 2 'ok' 'function with an if body'   "f()# note \\${nl}if printf ok; then :; fi; f"
+scan_row 2 'ok' 'function, blank before #'   "f() # note \\${nl}{ printf ok; }; f"
+# `\` before CR LF: bash escapes the CR, not the LF. The CR is a word of its own (`<\r>`), and `printf next` is a command of its own
+scan_row 2 '<x><\r>next' 'backslash, CR, LF'   "printf '<%s>' x \\"$'\r'"${nl}printf next"
 check block-git-destructive.sh deny $'git status | (cat)# x \\\ngit reset --hard'
 # `()` after a name declares a function, so its `)` ends the word: a `#` after it starts a comment, and the body on the next line is a
 # command of its own. (`x=(...)` is different: bash reads `x=(1 2)#z` as one word.) The guard check uses an `if` body, because no guard
