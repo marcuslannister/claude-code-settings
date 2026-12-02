@@ -618,6 +618,28 @@ check block-git-destructive.sh deny $'git push $\'a\\\\\' \\\n --force' # `\\` i
 check block-git-destructive.sh deny $'git push "$\'" \\\n --force'
 check block-git-destructive.sh deny $'git push \\$\'a\' \\\n --force'
 check block-git-destructive.sh allow $'git push $\'it\\\'s\' \\\n origin main'
+# `$$` is one expansion (the process ID), so a quote after it is a plain single quote and the `\` before the closing `'` is data.
+check block-git-destructive.sh deny $'git push $$\'x\\\' \\\n --force'
+check block-git-destructive.sh deny $'git push $$$\'x\' \\\n --force' # `$$`, then `$'x'`
+# The `)` that ends `$(...)`, `$((...))`, `<(...)` or `>(...)` is inside a word, so a `#` after it is no comment and the `\` and newline join
+# (a `)` that ends a subshell is a boundary: the `#` after it starts a comment, and the next line is a command). The join is read from the
+# text that strip_heredocs gives back: the splitter cuts a command at every `(` and `)`, so a flag after `$(...)` is a segment of its own that
+# no guard reads, with or without a continuation (`git push $(printf origin) --force` answers allow on the base too).
+scan_lines() { # scan_lines <command>: the number of lines strip_heredocs gives back (a join takes a line away)
+  ( source ./lib.sh; out=$(strip_heredocs "$1"); n=0; while IFS= read -r _; do n=$((n + 1)); done <<<"$out"; echo "$n" )
+}
+for c in $'git push $(printf origin)#x \\\n --force' $'git push $((1+2))#x \\\n --force' $'git push $(printf $(printf origin))#x \\\n --force' \
+  $'git push $( (printf origin) )#x \\\n --force' $'git push <(true)#x \\\n --force' $'git push >(true)#x \\\n --force' \
+  $'x=(1 2)#z git push \\\n --force' $'git push $$\'x\\\' \\\n --force'; do
+  checks=$((checks + 1)); gn=$(scan_lines "$c")
+  [ "$gn" = 1 ] || { echo "FAIL lib.sh: strip_heredocs left $gn lines, so the \`\\\` and newline did not join: $c"; fail=$((fail + 1)); }
+done
+for c in $'(git status)# x \\\ngit reset --hard' $'git status | (cat)# x \\\ngit reset --hard' $'git push $(printf origin) #x \\\ngit reset --hard'; do
+  checks=$((checks + 1)); gn=$(scan_lines "$c")
+  [ "$gn" = 2 ] || { echo "FAIL lib.sh: strip_heredocs left $gn lines, but the \`#\` starts a comment and the next line is a command: $c"; fail=$((fail + 1)); }
+done
+check block-git-destructive.sh deny $'git status | (cat)# x \\\ngit reset --hard'
+check block-git-destructive.sh allow $'echo $(printf x)#tag \\\n git reset --hard' # bash joins: `git reset --hard` is text for echo
 # Write, then run: a body that a later `bash`, `sh`, `.`, `source`, or `./file` runs is a script.
 check block-git-destructive.sh deny $'cat > /tmp/fix.sh <<\'EOF\'\ngit reset --hard origin/main\nEOF\nbash /tmp/fix.sh'
 check block-git-destructive.sh deny $'cat > fix.sh <<\'EOF\' && chmod +x fix.sh && ./fix.sh\ngit reset --hard\nEOF'

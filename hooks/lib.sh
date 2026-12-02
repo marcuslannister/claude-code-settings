@@ -187,19 +187,20 @@ runs_script() {
 # A `\` that ends a line joins the next line first, as bash does (outside single quotes and `$'...'`, and in a
 # command with no heredoc too), so the opening line is whole and read_command_text never splits a command at it.
 # The end word is the word without its quotes (`E"O"F` ends at `EOF`). The scan skips quoted text (in `$'...'` a `\`
-# escapes the next character, so `\'` does not close it), comments (a `#` where a word starts: after a blank or one
-# of `;&|()<>`), and `<<<`. Like bash, it treats a heredoc with no end word as running to the end.
+# escapes the next character, so `\'` does not close it, and `$$` is one expansion), comments (a `#` where a word
+# starts: after a blank, `;&|<>`, or the `)` of a subshell, but not after the `)` that ends `$(...)`, `<(...)` or
+# `>(...)`), and `<<<`. Like bash, it treats a heredoc with no end word as running to the end.
 # shortcut: a heredoc inside `bash -c '...'` keeps its body (it may still block), and
 # `$((a<<b))` with a letter operand reads as a heredoc; upgrade by calling this again
 # after unwrap_shell, and by tracking `$((`.
 strip_heredocs() {
-  local c=$1 quiet=${2:-} keepall=0 sq="'" pass q pend out outside line nxt t rec mode end w i ch rest wb
+  local c=$1 quiet=${2:-} keepall=0 sq="'" pass q pend out outside line nxt t rec mode end w i ch rest wb ps
   local open=$'^<<(-?)[[:space:]]*(([A-Za-z_]|\'[^\']*\'|"[^"]*"|\\\\.)([^[:space:];&|()<>\'"\\\\`$]|\'[^\']*\'|"[^"]*"|\\\\.)*)'
   # The scan is also the one place where `\` and a newline join (read_command_text splits at a newline), so it runs
   # for a continuation too, not only for a heredoc: `git push \` and `--force` on the next line were two commands.
   [[ $c == *'<<'* || $c == *'\'$'\n'* ]] || { printf '%s' "$c"; return; }
   for pass in 1 2; do
-    q="" pend="" out="" outside=""
+    q="" pend="" out="" outside="" ps="" # ps: one letter for each open `(`, `e` inside a word (`$(`, `<(`), `g` a group
     while IFS= read -r line || [[ -n $line ]]; do
       if [[ -n $pend ]]; then
         rec=${pend%%$'\n'*} mode=${rec%%:*} end=${rec#*:}
@@ -233,11 +234,24 @@ strip_heredocs() {
           [[ $ch == '"' ]] && q=
         elif [[ $ch == "'" || $ch == '"' ]]; then
           q=$ch wb=0
-        elif [[ $ch == '$' && ${line:i+1:1} == "'" ]]; then
-          q=$ch$sq wb=0
-          i=$((i + 1))
+        elif [[ $ch == '$' ]]; then
+          wb=0
+          case ${line:i+1:1} in
+            "'") q=$ch$sq; i=$((i + 1));;
+            '$') i=$((i + 1));; # `$$` is one expansion (the process ID), so the second `$` does not open `$'...'`
+            '(') ps+=e wb=1; i=$((i + 1));; # `$(` and `$((`: the `)` that ends it is inside the word, so `$(a)#x` holds no comment
+          esac
         elif [[ $ch == '#' ]] && ((wb)); then
           break
+        elif [[ ( $ch == '<' || $ch == '>' ) && ${line:i+1:1} == '(' ]]; then
+          ps+=e wb=1 # `<(...)` and `>(...)` are words too
+          i=$((i + 1))
+        elif [[ $ch == '(' ]]; then
+          ((wb)) && ps+=g || ps+=e # at a word start `(` opens a subshell; inside a word (`a=(1 2)`) it belongs to the word
+          wb=1
+        elif [[ $ch == ')' ]]; then
+          wb=1; [[ $ps == *e ]] && wb=0 # the `)` of a subshell is a boundary, the `)` of an expansion is not
+          ps=${ps%?}
         elif [[ $ch == '<' ]]; then
           wb=1
           rest=${line:i}
@@ -256,7 +270,7 @@ strip_heredocs() {
           elif [[ $rest == '<<'* ]]; then
             i=$((i + 1))
           fi
-        elif [[ $ch == [[:space:]] || ';&|()>' == *"$ch"* ]]; then
+        elif [[ $ch == [[:space:]] || ';&|>' == *"$ch"* ]]; then
           wb=1
         else
           wb=0
