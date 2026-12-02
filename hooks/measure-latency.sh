@@ -4,7 +4,8 @@
 #
 # usage: bash hooks/measure-latency.sh <before-dir> <after-dir> [runs=20]
 #   Each dir is a checkout root, normally a Git worktree. The script runs its hooks/ and status-line/ and
-#   writes nothing into it. The report goes to stdout and to one file in ${TMPDIR:-/tmp}.
+#   writes nothing into it. The report goes to stdout and, after the last row, to a new file in
+#   ${TMPDIR:-/tmp}, which the last line names.
 #   HOOK_BASH=<bash> runs every hook with that shell. Default: as settings.json starts them (by the
 #   shebang; the lean hooks with `bash`).
 # Needs bash 5 (EPOCHREALTIME), jq, and git. It must still parse in bash 3.2, to say so.
@@ -34,9 +35,13 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE # an exported one would send the temp
 tmp=${TMPDIR:-/tmp}
 tmp=${tmp%/}
 work=$(mktemp -d "$tmp/measure-latency.XXXXXX") || die "cannot make a temporary folder in $tmp"
-trap 'rm -rf "$work"' EXIT
-report=$tmp/hook-latency-$(date +%Y%m%d-%H%M%S).md
-: > "$report" || die "cannot write $report"
+trap 'PATH=$path_was; rm -rf "$work"' EXIT # PATH: a signal can arrive while the counting shims are first
+# On INT or TERM, wait for the guards that run in the background before the scratch folder goes. Ctrl-C does not stop them
+# (a script starts them with INT ignored). A second signal ends the script at once.
+stop() { trap - INT TERM; wait; exit "$1"; }
+trap 'stop 130' INT
+trap 'stop 143' TERM
+report=$work/report.md # in the scratch folder until the last row, so a stopped run leaves no partial report
 say() { printf '%s\n' "$1" >> "$report"; } # printed at the end, so the progress lines do not split the table
 
 export ANVIL_PROBE_CACHE=$work/probe # step 2: it holds `no`, so no run calls emacsclient
@@ -44,7 +49,7 @@ echo no > "$ANVIL_PROBE_CACHE"
 scoop_was=${SCOOP:-not set}
 # The status line and lean runs get a temporary HOME, so name the default Scoop root while HOME is the real one.
 [[ -n ${SCOOP:-} || ! -d $HOME/scoop ]] || export SCOOP=$HOME/scoop
-mkdir -p "$work"/{before,after}/{home,tmp} "$work/shims" "$work/repo" "$work/lean/.claude/plugins"
+mkdir -p "$work"/{before,after}/{home,tmp} "$work/shims" "$work/repo"
 
 # Step 2: the four fixed Bash events.
 payload() { printf '%s' "$2" | jq -Rsc '{tool_name:"Bash",tool_input:{command:.}}' > "$work/$1.json"; }
@@ -58,7 +63,8 @@ payload heredoc "${heredoc}EOF"
 # Step 4: one fixed status line input. Its cwd is a small repository with one changed and one untracked file.
 repo=$work/repo
 tgit() { HOME=$work git -C "$repo" -c user.name=measure -c user.email=measure@localhost -c commit.gpgsign=false -c core.hooksPath=/dev/null -c core.autocrlf=false "$@"; }
-{ tgit init -q && echo one > "$repo/tracked" && tgit add tracked && tgit commit -qm one; } || die 'cannot make the temporary Git repository'
+{ tgit init -q && echo one > "$repo/tracked" && tgit add tracked && tgit commit -qm one && tgit checkout -qb latency-branch; } \
+  || die 'cannot make the temporary Git repository'
 echo two >> "$repo/tracked"
 : > "$repo/untracked"
 echo '{"message":{"usage":{"input_tokens":12,"cache_read_input_tokens":90000,"cache_creation_input_tokens":3000}}}' > "$work/transcript.jsonl"
@@ -69,14 +75,21 @@ printf '%s\n%s' "$repo" "$work/transcript.jsonl" | jq -Rsc 'split("\n") as [$cwd
      rate_limits:{five_hour:{used_percentage:12.5, resets_at:($now + 9000)}, seven_day:{used_percentage:3, resets_at:($now + 400000)}},
      prompt_cache:{warm:true, ttl:"1h", expires_at:($now + 3000), hit_ratio:0.97, misses:2, recache_tokens_if_cold:88000}}' > "$work/status.json"
 
-# Step 5: a HOME with five skills that are already patched.
-for s in ponytail-gain ponytail-help ponytail-debt ponytail-audit eli5; do
-  p=pt; [[ $s != eli5 ]] || p=el
-  mkdir -p "$work/lean/$p/skills/$s"
-  printf -- '---\nname: %s\ndisable-model-invocation: true\n---\nbody\n' "$s" > "$work/lean/$p/skills/$s/SKILL.md"
-done
-printf '%s\n%s' "$work/lean/pt" "$work/lean/el" | jq -Rsc 'split("\n") as [$pt, $el]
-  | {plugins:{"ponytail@ponytail":[{installPath:$pt}], "eli5@claude-community":[{installPath:$el}]}}' > "$work/lean/.claude/plugins/installed_plugins.json"
+# Step 5: a HOME with five skills. The timed runs get them already patched, the proof run of each side unpatched.
+lean_home() { # lean_home <HOME> <more frontmatter, or nothing>
+  local s p
+  mkdir -p "$1/.claude/plugins"
+  for s in ponytail-gain ponytail-help ponytail-debt ponytail-audit eli5; do
+    p=pt; [[ $s != eli5 ]] || p=el
+    mkdir -p "$1/$p/skills/$s"
+    printf -- '---\nname: %s\n%s---\nbody\n' "$s" "$2" > "$1/$p/skills/$s/SKILL.md"
+  done
+  printf '%s\n%s' "$1/pt" "$1/el" | jq -Rsc 'split("\n") as [$pt, $el]
+    | {plugins:{"ponytail@ponytail":[{installPath:$pt}], "eli5@claude-community":[{installPath:$el}]}}' > "$1/.claude/plugins/installed_plugins.json"
+}
+lean_home "$work/lean" $'disable-model-invocation: true\n'
+lean_home "$work/proof.before" ''
+lean_home "$work/proof.after" ''
 
 # Step 7: logging shims. Each appends its name and runs the real program.
 COUNTED='jq grep cat dirname basename date mktemp awk cp mv rm cut wc tr git'
@@ -98,38 +111,97 @@ scripts() { # scripts <checkout>: the scripts that event $ev runs there
   esac
 }
 
-run() { # run <before|after>: one run of event $ev in that checkout; status 1 when a script of it fails
-  local dir=${!1} list=list_$1 f pids='' rc=0
+# run <before|after> [<HOME of the lean hooks>]: one run of event $ev in that checkout. The status is that of a script that failed.
+run() {
+  local dir=${!1} list=list_$1 lean=${2:-$work/lean} f pids='' rc=0
   case $ev in
-    status) HOME=$work/$1/home TMPDIR=$work/$1/tmp ${prefix[@]+"${prefix[@]}"} "$dir/status-line/context-bar.sh" < "$work/status.json" || rc=1 ;;
-    lean) for f in ${!list}; do HOME=$work/lean "${HOOK_BASH:-bash}" "$dir/$f" < /dev/null || rc=1; done ;;
+    status) HOME=$work/$1/home TMPDIR=$work/$1/tmp ${prefix[@]+"${prefix[@]}"} "$dir/status-line/context-bar.sh" < "$work/status.json" || rc=$? ;;
+    lean) for f in ${!list}; do HOME=$lean "${HOOK_BASH:-bash}" "$dir/$f" < /dev/null || rc=$?; done ;;
     *) # step 3: the old guards start in parallel, as Claude Code starts the hooks of one event
       for f in ${!list}; do ${prefix[@]+"${prefix[@]}"} "$dir/$f" < "$work/$ev.json" & pids+=" $!"; done
-      for f in $pids; do wait "$f" || rc=1; done ;;
+      for f in $pids; do wait "$f" || rc=$?; done ;;
   esac
-  return $rc
+  return "$rc"
 }
 
-# Why event $ev cannot be measured in a checkout, or nothing. A missing or failing script would time as a fast run.
-problem() { # problem <before|after>
-  local dir=${!1} list=list_$1 f
-  for f in ${!list}; do [[ -f $dir/$f ]] || { echo "$1 has no $f"; return; }; done
-  run "$1" > "$work/out" 2> "$work/err" || { f=; IFS= read -r f < "$work/err"; echo "a script of $1 failed: ${f//|/ }"; return; }
-  [[ $ev == lean || -s $work/out ]] || echo "the scripts of $1 printed nothing"
+# No row may show the time of a run that failed or did not do its work: a run that does less is a fast run.
+check() { # check <before|after> <exit status of the run>: sets why and returns 1 for such a run
+  local f=''
+  if (($2 != 0)); then
+    IFS= read -r f < "$work/err"
+    why="not measured: a script of $1 failed: exit $2${f:+, ${f//|/ }}"
+  elif [[ $ev != lean && ! -s $work/out ]]; then
+    why="not measured: the scripts of $1 printed nothing"
+  elif [[ $ev == status ]]; then
+    IFS= read -r -d '' f < "$work/out" # the Git fields of the repository of step 4, and the 93k tokens of its transcript
+    [[ $f == *latency-branch* && $f == *'+1'* && $f == *'?1'* && $f == *93k/* ]] && return 0
+    why="not valid: the status line of $1 lacks the Git fields (latency-branch, +1, ?1) or the transcript tokens (93k)"
+  else
+    return 0
+  fi
+  return 1
 }
 
-# Step 7: the programs of one run. HOME and SCOOP name no Scoop, so lib.sh does not put the real jq.exe before the shim.
+# A run with patched skills leaves no trace, so one run for each side on unpatched copies shows that the lean hooks reach them.
+lean_proof() { # lean_proof <before|after>
+  local f rc=0
+  run "$1" "$work/proof.$1" > "$work/out" 2> "$work/err" || rc=$?
+  check "$1" "$rc" || return 1
+  for f in "$work/proof.$1"/{pt,el}/skills/*/SKILL.md; do
+    [[ $(< "$f") == *'disable-model-invocation: true'* ]] || { why="not valid: the lean hooks of $1 did not patch the skills"; return 1; }
+  done
+}
+
+# One checked run. It sets wall (microseconds) and appends "user sys" seconds of the same run to <cpu file> (step 6).
+sample() { # sample <before|after> [<cpu file>]
+  local TIMEFORMAT='%3U %3S' rc s e
+  { s=${EPOCHREALTIME/[.,]/}; time run "$1" > "$work/out" 2> "$work/err"; rc=$?; e=${EPOCHREALTIME/[.,]/}; } 2>> "${2:-/dev/null}"
+  wall=$((e - s))
+  check "$1" "$rc"
+}
+
+# Step 7: the programs of one run, in count. HOME and SCOOP name no Scoop, so lib.sh does not put the real jq.exe before the shim.
 programs() { # programs <before|after>
+  local rc=0
   : > "$work/count"
-  HOME=$work/$1/home SCOOP=$work/no-scoop COUNT_LOG=$work/count PATH=$work/shims:$PATH run "$1" > /dev/null 2>&1
-  sort "$work/count" | uniq -c | awk '{ s = s (NR > 1 ? ", " : "") $1 " " $2; n += $1; if ($2 == "jq") jq = 1 }
-    END { printf "%d (%s)%s", n, s, jq ? "" : " WRONG: no jq seen" }'
+  HOME=$work/$1/home SCOOP=$work/no-scoop COUNT_LOG=$work/count PATH=$work/shims:$PATH run "$1" > "$work/out" 2> "$work/err" || rc=$?
+  check "$1" "$rc" || return 1
+  count=$(sort "$work/count" | uniq -c | awk '{ s = s (NR > 1 ? ", " : "") $1 " " $2; n += $1; if ($2 == "jq") jq = 1 }
+    END { printf "%d (%s)%s", n, s, jq ? "" : " WRONG: no jq seen" }')
 }
 
-cpu() { # step 6: cpu <before|after>: user and sys seconds of $runs runs, children included
-  local TIMEFORMAT='%3U %3S' j t
-  t=$({ time for ((j = 0; j < runs; j++)); do run "$1" > /dev/null 2>&1; done; } 2>&1)
-  echo "${t//,/.}" # some locales write a decimal comma
+# Sets row, count_before, and count_after for event $ev, or sets why and returns 1.
+measure() {
+  local side list dir f i first diffs='' wall_before=0 wall_after=0
+  for side in before after; do
+    list=list_$side dir=${!side}
+    for f in ${!list}; do [[ -f $dir/$f ]] || { why="not measured: $side has no $f"; return 1; }; done
+  done
+  if [[ $ev == lean ]]; then lean_proof before && lean_proof after || return 1; fi
+  for i in 1 2; do sample before && sample after || return 1; done # step 6: 2 warm-up runs
+  programs before || return 1
+  count_before=$count
+  programs after || return 1
+  count_after=$count
+  : > "$work/cpu.before"
+  : > "$work/cpu.after"
+  for ((i = 0; i < runs; i++)); do # steps 6 and 8: paired: before, after, before, after
+    sample before "$work/cpu.before" || return 1
+    first=$wall
+    sample after "$work/cpu.after" || return 1
+    wall_before=$((wall_before + first)) wall_after=$((wall_after + wall)) diffs+=" $((wall - first))"
+  done
+  row=$(awk -v n="$runs" -v wall_before="$wall_before" -v wall_after="$wall_after" -v diffs="$diffs" '
+    { gsub(/,/, ".") } # some locales write a decimal comma
+    FILENAME == ARGV[1] { cpu_before += $1 + $2; next }
+    { cpu_after += $1 + $2 }
+    END {
+      split(diffs, d, " "); mean = (wall_after - wall_before) / n
+      for (i = 1; i <= n; i++) v += (d[i] - mean) ^ 2
+      se = n > 1 ? sqrt(v / (n - 1) / n) : 0
+      printf "%.1f | %.1f | %+.1f (%.1f) | %+.0f %% | %.1f | %.1f", wall_before / n / 1000, wall_after / n / 1000, mean / 1000, se / 1000,
+        100 * (wall_after - wall_before) / wall_before, cpu_before / n * 1000, cpu_after / n * 1000
+    }' "$work/cpu.before" "$work/cpu.after")
 }
 
 rev_of() { # rev_of <checkout>
@@ -168,36 +240,15 @@ for ev in rg chain ls heredoc status lean; do
     lean) label='Lean hooks (`ponytail-lean.sh`, `eli5-lean.sh`), skills patched' ;;
   esac
   printf 'measuring: %s\n' "$label" >&2
-  # shellcheck disable=SC2034  # run() and problem() read them as ${!list}
+  # shellcheck disable=SC2034  # run() and measure() read them as ${!list}
   list_before=$(scripts "$before") list_after=$(scripts "$after")
-  why=$(problem before)
-  [[ -n $why ]] || why=$(problem after)
-  if [[ -n $why ]]; then
-    say "| $label | not measured: $why | | | | | | | |"
-    continue
-  fi
-  for i in 1 2; do run before > /dev/null 2>&1; run after > /dev/null 2>&1; done # step 6: 2 warm-up runs
-  count_before=$(programs before) count_after=$(programs after)
-  ta=0 tb=0 diffs=
-  for ((i = 0; i < runs; i++)); do # steps 6 and 8: wall time in microseconds, paired: before, after, before, after
-    s=${EPOCHREALTIME/[.,]/}; run before > /dev/null 2>&1
-    m=${EPOCHREALTIME/[.,]/}; run after > /dev/null 2>&1
-    e=${EPOCHREALTIME/[.,]/}
-    ta=$((ta + m - s)) tb=$((tb + e - m)) diffs+=" $((e - m - (m - s)))"
-  done
-  row=$(awk -v n="$runs" -v ta="$ta" -v tb="$tb" -v diffs="$diffs" -v ca="$(cpu before)" -v cb="$(cpu after)" 'BEGIN {
-    split(diffs, d, " "); mean = (tb - ta) / n
-    for (i = 1; i <= n; i++) v += (d[i] - mean) ^ 2
-    se = n > 1 ? sqrt(v / (n - 1) / n) : 0
-    split(ca, a, " "); split(cb, b, " ")
-    printf "%.1f | %.1f | %+.1f (%.1f) | %+.0f %% | %.1f | %.1f", ta / n / 1000, tb / n / 1000, mean / 1000, se / 1000,
-      100 * (tb - ta) / ta, (a[1] + a[2]) / n * 1000, (b[1] + b[2]) / n * 1000
-  }')
-  say "| $label | $row | $count_before | $count_after |"
+  if measure; then say "| $label | $row | $count_before | $count_after |"
+  else say "| $label | $why | | | | | | | |"; fi
 done
 
 say ''
-say "Runs: $runs for each side, after 2 warm-up runs. Wall: mean per run. se: standard error of the paired difference. CPU: user+sys per run. A checkout with no bash-guards.sh runs its six guards in parallel."
+say "Runs: $runs for each side, after 2 warm-up runs. Wall: mean per run. se: standard error of the paired difference. CPU: user+sys per run, of the same runs. A checkout with no bash-guards.sh runs its six guards in parallel."
 say "Programs: external processes of one run, counted by shims for these names only: $COUNTED. Another program (such as mkdir) is not counted."
 cat "$report"
-printf 'Report: %s\n' "$report" >&2
+saved=$(mktemp "$tmp/hook-latency.XXXXXX") && mv -f "$report" "$saved" || die "cannot save the report in $tmp. Copy the table above."
+printf 'Report: %s\n' "$saved" >&2

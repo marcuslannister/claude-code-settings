@@ -102,15 +102,15 @@ bash /tmp/hooks-after/hooks/measure-latency.sh /tmp/hooks-before /tmp/hooks-afte
 git worktree remove /tmp/hooks-before; git worktree remove /tmp/hooks-after
 ```
 
-It prints a Markdown table and the machine facts, and keeps the same text in `${TMPDIR:-/tmp}/hook-latency-<time>.md`: send that one file. The header of the script gives `runs` and `HOOK_BASH`.
+It prints a Markdown table and the machine facts, and after the last row it saves the same text in a new file, `${TMPDIR:-/tmp}/hook-latency.XXXXXX`: send that one file, which the last output line names. A run that you stop with Ctrl-C leaves no report. The header of the script gives `runs` and `HOOK_BASH`.
 
 The method:
 
 1. **Revisions.** One checkout for each, on the same machine. `a9f2619` as `<before-rev>` is the state before the changes of this document.
 2. **Four fixed Bash events:** `rg -n foo src`; a chain of `git add`, `commit`, and `push`; `ls -la`; and a heredoc with a 40-line body. `ANVIL_PROBE_CACHE` holds `no`, so no run calls `emacsclient`.
 3. **Old guards.** A checkout with no `hooks/bash-guards.sh` runs the six guard scripts in parallel, as Claude Code starts the hooks of one event. The script does not measure the "one after another" cell of the table.
-4. **Status line:** `context-bar.sh` with one fixed input, a temporary `HOME`, and a small temporary Git repository as `cwd`.
-5. **Lean hooks:** `ponytail-lean.sh` and `eli5-lean.sh` with five skills that are already patched.
-6. **Time.** 2 warm-up runs, then 20 runs. Wall time from `EPOCHREALTIME` (bash 5, which Git Bash has). CPU is user+sys from the shell `time` over 20 more runs.
+4. **Status line:** `context-bar.sh` with one fixed input, a temporary `HOME`, and a small temporary Git repository as `cwd`. Each run must show the branch, the changed and untracked files, and the transcript tokens, or the row says `not valid`.
+5. **Lean hooks:** `ponytail-lean.sh` and `eli5-lean.sh` with five skills that are already patched. Such a run leaves no trace, so first one run for each side, on unpatched copies, must patch all five, or the row says `not valid`.
+6. **Time.** 2 warm-up runs, then 20 runs. Wall time from `EPOCHREALTIME` (bash 5, which Git Bash has). CPU is user+sys from the shell `time` of the same runs. A run that exits non-zero gives no time: the row says `not measured`, with the exit code.
 7. **Program count.** Logging shims first on `PATH`, for the names that the report lists. Another program (such as `mkdir`) is not counted. The Scoop prepend is off for the count, or the real `jq.exe` hides from the shim.
 8. **Paired timing:** before and after runs alternate, and the report gives the mean difference per pair, so that drift of the machine hits both the same.

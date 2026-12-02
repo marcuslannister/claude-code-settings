@@ -920,6 +920,18 @@ if [[ -n ${EPOCHREALTIME:-} ]]; then
   mleft=("$mtmp"/*)
   [[ $mrc == 0 && $mrows == 6 && $mout != *WRONG* && ${#mleft[@]} == 1 && $(cat "${mleft[0]}") == "$mout" ]] \
     || { echo "FAIL measure-latency.sh: status $mrc, $mrows of 6 rows measured, in TMPDIR: ${mleft[*]}"; printf '%s\n' "$mout"; cat "$fixtures/m.err"; fail=$((fail + 1)); }
+  # No time for a run that failed or did no work. This "before" has a guard that fails from its fourth run (the first timed run of the
+  # first event), a status line with no Git or transcript fields, and lean hooks that patch nothing.
+  mbad=$fixtures/mbad
+  mkdir "$mbad" && cp -R ../hooks ../status-line "$mbad"
+  printf '#!/bin/sh\necho . >> "%s/n"\n[ "$(wc -l < "%s/n")" -lt 4 ] || exit 3\necho ok\n' "$mbad" "$mbad" > "$mbad/hooks/bash-guards.sh"
+  printf '#!/bin/sh\necho ok\n' > "$mbad/status-line/context-bar.sh"
+  printf '#!/bin/sh\n' > "$mbad/hooks/ponytail-lean.sh"; printf '#!/bin/sh\n' > "$mbad/hooks/eli5-lean.sh"
+  checks=$((checks + 1)); mout=$(TMPDIR=$mtmp "$BASH" ./measure-latency.sh "$mbad" .. 1 2>/dev/null)
+  mfailed=$(grep -c '| not measured: a script of before failed: exit 3' <<<"$mout")
+  minvalid=$(grep -c '| not valid: .* of before ' <<<"$mout")
+  [[ $mfailed == 4 && $minvalid == 2 ]] \
+    || { echo "FAIL measure-latency.sh: a broken before: $mfailed of 4 rows not measured, $minvalid of 2 rows not valid"; printf '%s\n' "$mout"; fail=$((fail + 1)); }
 else
   [[ $mrc != 0 ]] && grep -q EPOCHREALTIME "$fixtures/m.err" \
     || { echo "FAIL measure-latency.sh: expected the EPOCHREALTIME message, got status $mrc: $(cat "$fixtures/m.err")"; fail=$((fail + 1)); }
