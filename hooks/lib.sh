@@ -184,18 +184,23 @@ runs_script() {
 #   - it is unquoted (`<<EOF`) and expands, so a line with `$` or a backtick stays.
 # QUIET is an optional ERE. An opening line that matches it writes to a file, so its body is
 # dropped whatever runs later (block-secret-file-read: a body that is written prints nothing).
-# A `\` that ends a line joins the next line first, as bash does, so the opening line is whole.
-# The end word is the word without its quotes (`E"O"F` ends at `EOF`). The scan skips quoted text,
-# comments, and `<<<`. Like bash, it treats a heredoc with no end word as running to the end.
+# A `\` that ends a line joins the next line first, as bash does (outside single quotes and `$'...'`, and in a
+# command with no heredoc too), so the opening line is whole and read_command_text never splits a command at it.
+# The end word is the word without its quotes (`E"O"F` ends at `EOF`). The scan skips quoted text (in `$'...'` a `\`
+# escapes the next character, so `\'` does not close it, and `$$` is one expansion), comments (a `#` where a word
+# starts: after a blank, `;&|<>`, or the `)` of a subshell, but not after the `)` that ends `$(...)`, `<(...)` or
+# `>(...)`), and `<<<`. Like bash, it treats a heredoc with no end word as running to the end.
 # shortcut: a heredoc inside `bash -c '...'` keeps its body (it may still block), and
 # `$((a<<b))` with a letter operand reads as a heredoc; upgrade by calling this again
 # after unwrap_shell, and by tracking `$((`.
 strip_heredocs() {
-  local c=$1 quiet=${2:-} keepall=0 sq="'" pass q pend out outside line nxt t rec mode end w i ch rest
+  local c=$1 quiet=${2:-} keepall=0 sq="'" pass q pend out outside line nxt t rec mode end w i ch rest wb ps
   local open=$'^<<(-?)[[:space:]]*(([A-Za-z_]|\'[^\']*\'|"[^"]*"|\\\\.)([^[:space:];&|()<>\'"\\\\`$]|\'[^\']*\'|"[^"]*"|\\\\.)*)'
-  [[ $c == *'<<'* ]] || { printf '%s' "$c"; return; }
+  # The scan is also the one place where `\` and a newline join (read_command_text splits at a newline), so it runs
+  # for a continuation too, not only for a heredoc: `git push \` and `--force` on the next line were two commands.
+  [[ $c == *'<<'* || $c == *'\'$'\n'* ]] || { printf '%s' "$c"; return; }
   for pass in 1 2; do
-    q="" pend="" out="" outside=""
+    q="" pend="" out="" outside="" ps="" # ps: one letter for each open `(`, `e` inside a word (`$(`, `<(`, `x=(`), `g` another
     while IFS= read -r line || [[ -n $line ]]; do
       if [[ -n $pend ]]; then
         rec=${pend%%$'\n'*} mode=${rec%%:*} end=${rec#*:}
@@ -207,24 +212,48 @@ strip_heredocs() {
         fi
         continue
       fi
+      wb=1 # 1 where a word can start: a `#` there begins a comment
+      [[ -n $q ]] && wb=0
       for ((i = 0; i < ${#line}; i++)); do
         ch=${line:i:1}
         if [[ $q == "'" ]]; then
           [[ $ch == "'" ]] && q=
+        elif [[ $q == '$'* ]]; then # `$'...'`: a `\` escapes the next character, so `\'` does not close the quote
+          if [[ $ch == '\' ]]; then i=$((i + 1)); elif [[ $ch == "'" ]]; then q=; fi
         elif [[ $ch == '\' ]]; then
+          # `\` before CR LF does not join: bash (and zsh) keep the CR as an escaped character, and the next line is a
+          # command of its own. A join would hide it: `echo x \` CR LF `git reset --hard` would read as one echo.
           if ((i == ${#line} - 1)) && { IFS= read -r nxt || [[ -n $nxt ]]; }; then
             line=${line:0:i}$nxt
             i=$((i - 1))
           else
             i=$((i + 1))
+            wb=0 # the escaped character is part of a word, so `\ #x` and `\;#x` hold no comment
           fi
         elif [[ -n $q ]]; then
           [[ $ch == '"' ]] && q=
         elif [[ $ch == "'" || $ch == '"' ]]; then
-          q=$ch
-        elif [[ $ch == '#' ]] && { ((i == 0)) || [[ ${line:i-1:1} == [[:space:]] ]]; }; then
+          q=$ch wb=0
+        elif [[ $ch == '$' ]]; then
+          wb=0
+          case ${line:i+1:1} in
+            "'") q=$ch$sq; i=$((i + 1));;
+            '$') i=$((i + 1));; # `$$` is one expansion (the process ID), so the second `$` does not open `$'...'`
+            '(') ps+=e wb=1; i=$((i + 1));; # `$(` and `$((`: the `)` that ends it is inside the word, so `$(a)#x` holds no comment
+          esac
+        elif [[ $ch == '#' ]] && ((wb)); then
           break
+        elif [[ ( $ch == '<' || $ch == '>' ) && ${line:i+1:1} == '(' ]]; then
+          ps+=e wb=1 # `<(...)` and `>(...)` are words too
+          i=$((i + 1))
+        elif [[ $ch == '(' ]]; then
+          [[ ${line:0:i} == *= ]] && ps+=e || ps+=g # `x=(` is part of a word; any other `(` (a subshell, `f()`) ends the word at its `)`
+          wb=1
+        elif [[ $ch == ')' ]]; then
+          wb=1; [[ $ps == *e ]] && wb=0 # the `)` of a subshell is a boundary, the `)` of an expansion is not
+          ps=${ps%?}
         elif [[ $ch == '<' ]]; then
+          wb=1
           rest=${line:i}
           if [[ $rest == '<<<'* ]]; then
             i=$((i + 2))
@@ -241,12 +270,17 @@ strip_heredocs() {
           elif [[ $rest == '<<'* ]]; then
             i=$((i + 1))
           fi
+        elif [[ $ch == [[:space:]] || ';&|>' == *"$ch"* ]]; then
+          wb=1
+        else
+          wb=0
         fi
       done
       out+=$line$'\n'
       outside+=$line$'\n'
     done <<<"$c"
-    if ((pass == 1)) && runs_script "$outside"; then keepall=1; else break; fi
+    # Pass 2 only changes how a heredoc body is kept, so a command with no `<<` has nothing to redo.
+    if ((pass == 1)) && [[ $c == *'<<'* ]] && runs_script "$outside"; then keepall=1; else break; fi
   done
   printf '%s' "${out%$'\n'}"
 }

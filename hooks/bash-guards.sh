@@ -10,6 +10,8 @@ set -euo pipefail
 # Each function is the body of the script of the same name. Those scripts stay as the reference,
 # and test-hooks.sh checks that this script answers as they do: change both together.
 # Every guard ends with `return 0`, because a status 1 from its last test would stop `set -e`.
+# The guards are written for case-sensitive `=~`, `==`, and `case`; an exported BASHOPTS (bash 4.1 and later) or `bash -O` can turn nocasematch on.
+shopt -u nocasematch
 d=${BASH_SOURCE[0]%/*}; [[ $d == "${BASH_SOURCE[0]}" ]] && d=.
 source "$d/lib.sh"
 
@@ -26,9 +28,28 @@ command=${command:1}
 [[ -n $command ]] || guard_allow
 read_command_text "$command"
 
-# `args` is the local of the guard that calls these. A git config key is case-insensitive.
-arg() { grep -qE -- "$1" <<<"$args"; }
-argi() { grep -qiE -- "$1" <<<"$args"; }
+# Pattern tests run in this shell: a `grep` was one program for each test, 36 for a chain of three git commands, and a
+# program start is slow on Windows. A pattern matches as the `grep -E` of the script did, with three points:
+#  - macOS regcomp has no `\b`, and an ERE has no look-ahead, so each `\b` of the script is written out. All of them follow a word
+#    character. $eow ends a pattern or a branch: the end, or a non-word character. $sep is for `\b.*` before a text that starts
+#    with a non-word character: what is between starts with a non-word character, or is empty. `^config\b.*core` needs a
+#    non-word character before `.*`, because `core` starts with a word character.
+#  - `grep` reads one line at a time, and `^` and `$` of `[[ =~ ]]` are the ends of the string. A segment holds no newline
+#    (read_command_text splits there), so they agree. The raw command can hold one, so a pattern on it excludes it by hand.
+#  - A pattern that is a variable and not quoted is a regex for `[[ =~ ]]`, and `--paginate` needs no `--` as for grep.
+# `rxi` ignores case (a git config key is case-insensitive) and switches `nocasematch` off at once: it also changes `case` and `==`.
+# `args` is the local of the guard that calls arg and argi.
+eow='($|[^[:alnum:]_])'
+sep='([^[:alnum:]_].*)?'
+arg() { [[ $args =~ $1 ]]; }
+rxi() { # rxi <text> <pattern>
+  local rc=1
+  shopt -s nocasematch
+  [[ $1 =~ $2 ]] && rc=0
+  shopt -u nocasematch
+  return $rc
+}
+argi() { rxi "$args" "$1"; }
 
 # --- block-git-destructive.sh: Git operations that need an explicit user request -------------------
 git_deny() {
@@ -46,7 +67,7 @@ git_guard() {
     # A plain `git push` is not blocked: a hook cannot tell an authorised ship from an unprompted
     # one. A force push rewrites published history, so it is. Checked token by token, so
     # `--force-if-includes` and `push origin feature-f` pass, and `-fu` and `+branch` do not.
-    if arg '^push\b'; then
+    if arg "^push$eow"; then
       force=
       for tok in ${args#push}; do
         case $tok in
@@ -58,13 +79,13 @@ git_guard() {
       done
       [[ $force ]] && git_deny "\`git push\` with a force flag or a forced refspec (\`+ref\`) rewrites published history."
     fi
-    arg '^reset\b.*--hard'        && git_deny "\`git reset --hard\`."
-    arg '^restore\b'              && git_deny "\`git restore\`."
-    arg '^filter-(branch|repo)\b' && git_deny "\`git filter-branch\`/\`filter-repo\` rewrites published history."
-    arg '^commit\b.*--amend'      && git_deny "\`git commit --amend\`. No amend unless asked."
+    arg "^reset${sep}--hard"        && git_deny "\`git reset --hard\`."
+    arg "^restore$eow"              && git_deny "\`git restore\`."
+    arg "^filter-(branch|repo)$eow" && git_deny "\`git filter-branch\`/\`filter-repo\` rewrites published history."
+    arg "^commit${sep}--amend"      && git_deny "\`git commit --amend\`. No amend unless asked."
     # The privacy guard runs from the global core.hooksPath (agent-scripts ADR-0011). Skipping or
     # repointing hooks bypasses it. A token after -m/-F is the message or file, so `-m -n` passes.
-    if arg '^commit\b'; then
+    if arg "^commit$eow"; then
       skip=
       for tok in ${args#commit}; do
         if [[ $skip ]]; then skip=; continue; fi
@@ -76,28 +97,29 @@ git_guard() {
         esac
       done
     fi
-    grep -qiE -- '^git[[:space:]].*-c[[:space:]]*core\.hookspath' <<<"$seg" \
+    rxi "$seg" '^git[[:space:]].*-c[[:space:]]*core\.hookspath' \
       && git_deny "\`git -c core.hooksPath\` replaces the global hooks and bypasses the privacy guard."
     # A read is `config`, only scope/display flags, the key, and nothing after it. A value, `--unset`,
     # `--add`, or `set`/`unset` leaves a token that fails it. Quote removal erases an empty or spaced
     # value (`core.hooksPath ""`), so a quote after the key, before the next command, keeps the deny.
-    argi '^config\b.*core\.hookspath' && ! arg '^config\b.*(--get|--list|[[:space:]]get[[:space:]])' \
-      && { grep -oiE "core\.hookspath[^;&|)]*" <<<"$command" | grep -q "[\"']" || ! argi '^config([[:space:]]+--(global|local|system|worktree|show-origin|show-scope|includes))*[[:space:]]+core\.hookspath[[:space:]]*$'; } \
+    # The first test of the braces is the old `grep -o ... | grep -q`: a quote after the key, on its line, before `;&|)`.
+    argi '^config[^[:alnum:]_].*core\.hookspath' && ! arg "^config${sep}(--get|--list|[[:space:]]get[[:space:]])" \
+      && { rxi "$command" $'core\\.hookspath[^;&|)\n]*["\']' || ! argi '^config([[:space:]]+--(global|local|system|worktree|show-origin|show-scope|includes))*[[:space:]]+core\.hookspath[[:space:]]*$'; } \
       && git_deny "Changing \`core.hooksPath\` bypasses the privacy guard."
     # One exemption: removing a harness worktree (Agent isolation makes them under
     # .claude/worktrees/) is cleanup. Without --force, Git refuses to remove one with changes.
-    if arg '^worktree\b'; then
+    if arg "^worktree$eow"; then
       { arg '^worktree[[:space:]]+remove[[:space:]]+([^-[:space:]][^[:space:]]*/)?\.claude/worktrees/[^/[:space:]]+/?[[:space:]]*$' \
         && ! arg '\.\.'; } \
         || git_deny "\`git worktree\`. No CLI worktree unless asked; only \`git worktree remove .claude/worktrees/<name>\` without --force is exempt."
     fi
     # `git checkout -- <path>` and `git checkout -f` discard working-tree changes, as `git restore` does.
-    arg '^checkout\b.*( -- |-f\b|--force\b)' \
+    arg "^checkout${sep}( -- |-f$eow|--force$eow)" \
       && git_deny "\`git checkout\` with \`--\` or \`--force\` discards working-tree changes."
     # Read inside this segment only: `rebase --continue` finishes an authorised rebase, `clean -n` previews.
-    arg '^rebase\b' && ! arg '^rebase\b.*--(continue|abort|skip|quit|edit-todo)' \
+    arg "^rebase$eow" && ! arg "^rebase${sep}--(continue|abort|skip|quit|edit-todo)" \
       && git_deny "\`git rebase\` can rewrite published history."
-    arg '^clean\b' && ! arg '^clean\b.*(-n\b|--dry-run)' \
+    arg "^clean$eow" && ! arg "^clean${sep}(-n$eow|--dry-run)" \
       && git_deny "\`git clean\`."
   done
   return 0
@@ -260,16 +282,16 @@ modern_guard() {
 # Each `gh` command is judged on its own, so one --json cannot excuse a human-format read beside it.
 gh_guard() {
   local seg args
-  local read_subcommand_re='^(pr|issue|run|release|repo|workflow|cache|label|variable|secret) +(view|list|checks|status)\b'
-  local search_re='^search +(prs|issues|repos|code|commits)\b'
+  local read_subcommand_re="^(pr|issue|run|release|repo|workflow|cache|label|variable|secret) +(view|list|checks|status)$eow"
+  local search_re="^search +(prs|issues|repos|code|commits)$eow"
   # These have no JSON form: `gh pr diff`, and any run log.
-  local no_json_form='(^pr +diff\b|--log\b|--log-failed\b)'
+  local no_json_form="(^pr +diff$eow|--log$eow|--log-failed$eow)"
 
   for seg in ${SEGMENTS[@]+"${SEGMENTS[@]}"}; do
     [[ $seg =~ ^gh([[:space:]]+(-[Rr][[:space:]]+[^[:space:]]+|-[^[:space:]]+))*[[:space:]]+(.*)$ ]] || continue
     args=${BASH_REMATCH[3]}
 
-    if arg '^api\b' && arg '--paginate'; then
+    if arg "^api$eow" && arg '--paginate'; then
       guard_deny "Blocked: \`gh api --paginate\` bypasses the shared cache and uses the real token.
 Page manually, or ask the user before you pull the full list."
     fi

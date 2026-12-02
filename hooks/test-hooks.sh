@@ -95,7 +95,7 @@ same_six() { # same_six <PATH for the run> <hook input> [<guards that may crash>
   done
   [ -z "$bad" ] || { echo "FAIL bash-guards.sh: a reference guard crashed or printed nothing:$bad, for: $2"; fail=$((fail + 1)); return; }
   want=${dny:-${rw:-$ALLOW}}
-  got=$(PATH=$1 "$BASH" ./bash-guards.sh <<<"$2" 2>/dev/null); gst=$?
+  got=$(PATH=$1 "$BASH" ${GUARDS_O:+-O "$GUARDS_O"} ./bash-guards.sh <<<"$2" 2>/dev/null); gst=$? # GUARDS_O: a shell option of the hook shell
   [ "$gst" -eq 0 ] && [ "$got" = "$want" ] || { echo "FAIL bash-guards.sh: status $gst, or an answer that differs from the six guards, for: $2"; fail=$((fail + 1)); }
 }
 # An event with no command string gets no decision from bash-guards.sh (exit 0, no output), so the normal permission
@@ -430,6 +430,8 @@ redirect_decision allow Bash '{"command":"git log -3 | head -1 >> /tmp/log.txt"}
 redirect_decision deny  Bash '{"command":"git status --porcelain 2>/dev/null | wc -l"}'
 # Global options must not hide the subcommand.
 redirect_decision deny  Bash '{"command":"git --no-pager diff"}'
+redirect_decision deny  Bash '{"command":"git \\\n status"}' # `\` and a newline join the lines, so the read is whole
+redirect_decision deny  Bash '{"command":"git status \\\n --short"}'
 redirect_decision deny  Bash '{"command":"git -C /tmp/repo status --porcelain"}'
 redirect_decision deny  Bash '{"command":"git -c color.ui=never log -3"}'
 redirect_decision deny  Bash '{"command":"git -C /tmp/repo branch"}'
@@ -565,6 +567,85 @@ check block-git-destructive.sh deny $'cat <<\'EOF\' \\\n  | ssh h bash -s\ngit r
 check block-env-dump.sh allow $'cat >> notes \\\n  <<\'EOF\'\nset\nenv\nEOF'
 check block-env-dump.sh deny $'cat >> notes \\\n  <<\'EOF\'\nset\nEOF\nenv'
 check block-git-destructive.sh deny $'git push \\\n  --force <<\'EOF\'\nx\nEOF'
+# The join does not need a heredoc: a flag on the next line is still the flag of the command (Kanzo #97).
+check block-git-destructive.sh deny $'git push \\\n --force origin main'
+check block-git-destructive.sh deny $'git reset \\\n --hard'
+check block-git-destructive.sh deny $'git commit -m x \\\n --amend'
+check block-git-destructive.sh deny $'git push \\\n  origin \\\n  --force main' # two continuations
+# `\` before CR LF is not a join: bash and zsh keep the CR as an escaped character, and the next line is a command of its
+# own. So the first line hides nothing, and a join would hide the second (`echo x` would take `git reset --hard`).
+check block-git-destructive.sh deny $'echo x \\\r\ngit reset --hard'
+check block-git-destructive.sh deny $'git status \\\r\n  \\\r\ngit reset --hard'
+check block-git-destructive.sh allow $'git push \\\r\n  --force origin main' # runs `git push CR`, then the command `--force`: nothing is forced
+check block-git-destructive.sh allow $'git push \\\n  origin main' # a safe command split by `\` is not blocked
+check block-git-destructive.sh allow $'git commit -m x \\\n  --no-edit'
+# Not every `\` and newline is a join. `\\` is a backslash, so the newline after it ends the command; a comment does
+# not continue; single quotes keep the newline (the text stays data); a heredoc body that nothing runs is data.
+check block-git-destructive.sh deny $'echo \\\\\ngit reset --hard'
+check block-git-destructive.sh deny $'# note \\\ngit reset --hard'
+check block-git-destructive.sh deny $'echo \'a \\\n b\'\ngit reset --hard'
+check block-git-destructive.sh allow $'git commit -m \'x \\\n --amend\''
+check block-git-destructive.sh allow $'git commit -m "x \\\n --amend"'
+check block-git-destructive.sh deny $'git commit -m "a \\\n b" --amend' # double quotes join, and the flag after them counts
+check block-git-destructive.sh allow $'cat <<\'EOF\'\ngit push \\\n --force\nEOF'
+# The other guards read through the same splitter.
+check block-env-dump.sh deny $'export \\\n -p'
+check gh-json.sh deny $'gh \\\n pr view 12'
+check gh-json.sh allow $'gh pr view 12 \\\n --json title'
+# A `#` starts a comment at the start of a word: after a blank, and right after `;`, `&`, `|`, `(`, `)`, `<`, `>` too. The comment ends
+# at the newline, so a `\` at its end joins nothing and the next line is a command of its own. (`<` and `>` fit this rule, but bash
+# reads `echo hi >#x` as a syntax error: a comment leaves the redirect with no file. These two checks only pin the scan.)
+check block-git-destructive.sh deny $'git status;# x \\\ngit reset --hard'
+check block-git-destructive.sh deny $'git status &# x \\\ngit reset --hard'
+check block-git-destructive.sh deny $'git status |# x \\\ngit reset --hard'
+check block-git-destructive.sh deny $'(# x \\\ngit reset --hard)'
+check block-git-destructive.sh deny $'(git status)# x \\\ngit reset --hard'
+check block-git-destructive.sh deny $'git status <#x \\\ngit reset --hard'
+check block-git-destructive.sh deny $'git status >#x \\\ngit reset --hard'
+check block-git-destructive.sh deny $'git status;# <<EOF\ngit reset --hard' # a comment holds no heredoc, so the next line is no body
+# A `#` inside a word is no comment, and an escaped blank or `;` ends no word, so the join still happens.
+check block-git-destructive.sh deny $'git push origin#x \\\n --force'
+check block-git-destructive.sh deny $'git push \\ #x \\\n --force'
+seg_has() { # seg_has <command> <segment>: yes when read_command_text gives that segment
+  ( source ./lib.sh; read_command_text "$1"; for s in ${SEGMENTS[@]+"${SEGMENTS[@]}"}; do [[ $s == "$2" ]] && { echo yes; exit; }; done; echo no )
+}
+checks=$((checks + 1)); [ "$(seg_has $'printf ok;# ignored \\\nprintf next' 'printf next')" = yes ] || { echo "FAIL lib.sh: a comment after ';' took the next command"; fail=$((fail + 1)); }
+# In `$'...'` a `\` escapes the next character, so `\'` is data and does not close the quote. A `\` and a newline after the
+# closing quote still join. (`"$'"` is a plain double-quoted string, and `\$'a'` is a `$` and a plain single-quoted string.)
+check block-git-destructive.sh deny $'git push $\'it\\\'s\' \\\n --force'
+check block-git-destructive.sh deny $'git commit -m $\'it\\\'s\' \\\n --amend'
+check block-git-destructive.sh deny $'git push $\'a\\\\\' \\\n --force' # `\\` is a backslash, so the next `'` closes the quote
+check block-git-destructive.sh deny $'git push "$\'" \\\n --force'
+check block-git-destructive.sh deny $'git push \\$\'a\' \\\n --force'
+check block-git-destructive.sh allow $'git push $\'it\\\'s\' \\\n origin main'
+# `$$` is one expansion (the process ID), so a quote after it is a plain single quote and the `\` before the closing `'` is data.
+check block-git-destructive.sh deny $'git push $$\'x\\\' \\\n --force'
+check block-git-destructive.sh deny $'git push $$$\'x\' \\\n --force' # `$$`, then `$'x'`
+# The `)` that ends `$(...)`, `$((...))`, `<(...)` or `>(...)` is inside a word, so a `#` after it is no comment and the `\` and newline join
+# (a `)` that ends a subshell is a boundary: the `#` after it starts a comment, and the next line is a command). The join is read from the
+# text that strip_heredocs gives back: the splitter cuts a command at every `(` and `)`, so a flag after `$(...)` is a segment of its own that
+# no guard reads, with or without a continuation (`git push $(printf origin) --force` answers allow on the base too).
+scan_lines() { # scan_lines <command>: the number of lines strip_heredocs gives back (a join takes a line away)
+  ( source ./lib.sh; out=$(strip_heredocs "$1"); n=0; while IFS= read -r _; do n=$((n + 1)); done <<<"$out"; echo "$n" )
+}
+for c in $'git push $(printf origin)#x \\\n --force' $'git push $((1+2))#x \\\n --force' $'git push $(printf $(printf origin))#x \\\n --force' \
+  $'git push $( (printf origin) )#x \\\n --force' $'git push <(true)#x \\\n --force' $'git push >(true)#x \\\n --force' \
+  $'x=(1 2)#z git push \\\n --force' $'git push $$\'x\\\' \\\n --force'; do
+  checks=$((checks + 1)); gn=$(scan_lines "$c")
+  [ "$gn" = 1 ] || { echo "FAIL lib.sh: strip_heredocs left $gn lines, so the \`\\\` and newline did not join: $c"; fail=$((fail + 1)); }
+done
+for c in $'(git status)# x \\\ngit reset --hard' $'git status | (cat)# x \\\ngit reset --hard' $'git push $(printf origin) #x \\\ngit reset --hard' \
+  $'f()# note \\\n{ git reset --hard; }; f' $'function f()# note \\\n{ git reset --hard; }; f'; do
+  checks=$((checks + 1)); gn=$(scan_lines "$c")
+  [ "$gn" = 2 ] || { echo "FAIL lib.sh: strip_heredocs left $gn lines, but the \`#\` starts a comment and the next line is a command: $c"; fail=$((fail + 1)); }
+done
+check block-git-destructive.sh deny $'git status | (cat)# x \\\ngit reset --hard'
+# `()` after a name declares a function, so its `)` ends the word: a `#` after it starts a comment, and the body on the next line is a
+# command of its own. (`x=(...)` is different: bash reads `x=(1 2)#z` as one word.) The guard check uses an `if` body, because no guard
+# reads inside `{ ...; }`: `{ git reset --hard; }` answers allow by itself, so a brace body cannot show the join (the scan checks above do).
+check block-git-destructive.sh deny $'f()# note \\\nif git reset --hard; then :; fi; f'
+check block-git-destructive.sh deny $'function f()# note \\\nif git reset --hard; then :; fi; f'
+check block-git-destructive.sh allow $'echo $(printf x)#tag \\\n git reset --hard' # bash joins: `git reset --hard` is text for echo
 # Write, then run: a body that a later `bash`, `sh`, `.`, `source`, or `./file` runs is a script.
 check block-git-destructive.sh deny $'cat > /tmp/fix.sh <<\'EOF\'\ngit reset --hard origin/main\nEOF\nbash /tmp/fix.sh'
 check block-git-destructive.sh deny $'cat > fix.sh <<\'EOF\' && chmod +x fix.sh && ./fix.sh\ngit reset --hard\nEOF'
@@ -657,6 +738,72 @@ for c in 'git status' 'git -C /tmp/r log -3 | head' 'git status; git reset --har
   'curl -I https://example.com' 'docker compose config' 'stat -f %m a > out' \
   'env; git reset --hard' 'gh pr view 1; git reset --hard' 'cat .env; grep x f' 'grep x f; gh pr view 1' 'git status; gh pr view 1'; do # the last five hold two denies: the earlier guard answers
   same_six "$tools:$PATH" "$(payload "$c")"
+done
+
+# bash-guards.sh tests its patterns in the shell (arg, argi, rxi); the scripts run `grep -E`. Each check below runs the reference
+# script and the six-guard comparison (same_six), so a pattern that reads differently fails. They cover the points where `[[ =~ ]]`
+# and grep can differ. CI runs this file on macOS, Linux, and Git Bash, which have three different regcomp.
+# 1. `\b` is written out. A word character after the subcommand is no boundary; the end, a space, and `-` are.
+for c in 'git restore' 'git rebase' 'git clean' 'git filter-branch' 'git filter-repo' 'git worktree' 'git restore.' 'git reset--hard' \
+  'git commit--amend' 'git commit-tree --amend' 'git clean-x' 'git checkout -f' 'git checkout --force' 'git checkout -f-x' \
+  'git checkout x -- y' 'git config get-all core.hooksPath x' 'git config getx core.hooksPath' 'git config-core.hooksPath x' 'git push--force' 'git push -f'; do
+  check block-git-destructive.sh deny "$c"
+done
+for c in 'git commit' 'git push' 'git resetx --hard' 'git reset2 --hard' 'git reset_ --hard' 'git restorex .' 'git rebasex' 'git cleanx -fd' \
+  'git commitx --amend' 'git commit_x --amend' 'git worktreex add y' 'git filter-branchx' 'git filter-repox' 'git pushx --force' \
+  'git checkoutx -f' 'git checkout2 -- .' 'git checkout -fx' 'git checkout --forced' 'git configcore.hooksPath x' \
+  'git rebase--continue' 'git clean --dry-run' 'git clean -n -d' 'git clean -n-d' 'git config get core.hooksPath' 'git config --list core.hooksPath' \
+  'git config --get-all core.hooksPath'; do
+  check block-git-destructive.sh allow "$c"
+done
+check block-git-destructive.sh deny 'git clean -nd'; check block-git-destructive.sh deny 'git clean -dn'
+check gh-json.sh deny 'gh pr view'; check gh-json.sh deny 'gh pr list'; check gh-json.sh deny 'gh search prs'; check gh-json.sh deny 'gh api repos/o/r --paginate'
+check gh-json.sh deny 'gh api--paginate repos/o/r'; check gh-json.sh deny 'gh run view 1 --logs'; check gh-json.sh deny 'gh pr view 1 --jso'
+check gh-json.sh allow 'gh pr viewer 1'; check gh-json.sh allow 'gh pr lists'; check gh-json.sh allow 'gh search prsx'; check gh-json.sh allow 'gh apix --paginate'
+check gh-json.sh allow 'gh pr view 1 --json'; check gh-json.sh allow 'gh pr view 1 --json=number'; check gh-json.sh allow 'gh run view 1 --log-failed'
+check gh-json.sh allow 'gh api repos/o/r/issues'
+# 2. A newline. grep read one line at a time, and `^` and `$` of `[[ =~ ]]` are the ends of the string, so the segments must hold no
+# newline: read_command_text splits there. The raw command can hold one; a quote on the next line is not after the key.
+nl_segments() { # nl_segments <command>: the number of segments that hold a newline
+  ( source ./lib.sh; read_command_text "$1"; n=0; for s in ${SEGMENTS[@]+"${SEGMENTS[@]}"}; do [[ $s == *$'\n'* ]] && n=$((n + 1)); done; echo "$n" )
+}
+for c in $'git status\nreset --hard' $'git commit -m "a\nb" --amend' $'git commit -m x \\\n  --amend' $'git log \\\n  -1' $'echo "a\nb"; git clean -fd' \
+  $'cat <<EOF\ngit reset --hard\nEOF' $'git push\r\norigin' $'bash -c \'git status\ngit reset --hard\'' $'git a\n\n b\n' $'git config core.hooksPath\n"x"'; do
+  checks=$((checks + 1)); gn=$(nl_segments "$c")
+  [ "$gn" = 0 ] || { echo "FAIL lib.sh: read_command_text left $gn segments with a newline, so arg and argi would read one line: $c"; fail=$((fail + 1)); }
+done
+check block-git-destructive.sh allow $'git status\nreset --hard'; check block-git-destructive.sh deny $'git commit -m "a\nb" --amend'
+check block-git-destructive.sh allow $'git config core.hooksPath\n"x"'; check block-git-destructive.sh allow $'echo "a"\ngit config core.hooksPath'
+check block-git-destructive.sh deny $'git config core.hooksPath "x"\ngit status'
+# 3. `rxi` ignores case for a git config key (the first four checks) and puts `nocasematch` back, or `case` and `==` of the later
+# guards would ignore it too. In each later check, an earlier git segment runs rxi, then a word matches only when case is ignored.
+check block-git-destructive.sh deny 'git CONFIG core.hooksPath x'; check block-git-destructive.sh deny 'git -c CORE.HOOKSPATH=x status'
+check block-git-destructive.sh deny 'git config CORE.HOOKSPATH "x y"'; check block-git-destructive.sh deny 'git ConFig --global Core.HooksPath x'
+check block-git-destructive.sh allow 'git status; git push -F origin main'; check block-git-destructive.sh allow 'git status && git push --FORCE origin main'
+check block-git-destructive.sh deny 'git status; git commit -f -n'; check block-git-destructive.sh allow 'git status; git commit -N x'
+check block-git-destructive.sh allow 'git status; git commit --NO-VERIFY -m x'; check block-git-destructive.sh allow 'git config core.hooksPath; git push -F o'
+decision allow 'git status; ENV'; decision allow 'git status; PRINTF $MY_TOKEN'; decision allow 'git status; GREP x f'
+check block-env-dump.sh allow 'git status; EXPORT'; check block-secret-file-read.sh allow 'git status; CAT .env'
+check gh-json.sh allow 'git status; gh API --paginate x'; check gh-json.sh allow 'git status; gh PR view 1'
+# 4. A pattern that starts with `-` (grep needed `--`): `--paginate` and `--json`, tested above and in the gh-json.sh checks.
+# 5. No guard starts grep: this is the whole point of the change. A grep that logs stands first on PATH.
+gl=$fixtures/greplog; mkdir "$gl"
+printf '#!/bin/sh\necho x >> "%s/grep.log"\nexec "%s" "$@"\n' "$fixtures" "$(command -v grep)" > "$gl/grep"; chmod +x "$gl/grep"
+nogrep() { # nogrep <command>: bash-guards.sh answers it without starting grep. An empty log is no proof when the hook did not run.
+  checks=$((checks + 1)); rm -f "$fixtures/grep.log"
+  ngo=$(PATH="$gl:$PATH" "$BASH" ./bash-guards.sh <<<"$(payload "$1")" 2>/dev/null); ngs=$?
+  case $ngs$(verdict "$ngo") in 0allow | 0deny) ;; *) echo "FAIL bash-guards.sh: status $ngs, or no allow or deny answer, so the grep log proves nothing, for: $1"; fail=$((fail + 1)); return ;; esac
+  [ ! -s "$fixtures/grep.log" ] || { echo "FAIL bash-guards.sh: started grep for: $1"; fail=$((fail + 1)); }
+}
+nogrep 'git add -A && git commit -m "feat: x" && git push origin main'; nogrep 'git config core.hooksPath "x"'; nogrep 'git config --get core.hooksPath'
+nogrep 'git -c core.hooksPath=x commit -m y'; nogrep 'git worktree remove .claude/worktrees/a'; nogrep 'git checkout -- .'; nogrep 'git clean -n'
+nogrep 'gh pr view 1 --json title'; nogrep 'gh api --paginate x'; nogrep 'gh run view 1 --log'
+# 6. The guards are written for case-sensitive matching. A hook shell that starts with nocasematch on (an exported BASHOPTS on bash 4.1
+# and later; `bash -O` on every version, which is what these checks use) must still answer as the six guards do, which start with it off.
+nocase_start() { GUARDS_O=nocasematch; same_six "$PATH" "$(payload "$1")"; GUARDS_O=; }
+for c in 'gh PR view 1' 'gh pr view 1 --JSON' 'gh API --paginate x' 'gh pr view 1 --json x' 'git RESET --hard' 'git Restore .' 'git commit -N x' 'git push -F origin main' \
+  'git push --FORCE origin main' 'git Clean -fd' 'git CHECKOUT -- .' 'git config core.hooksPath x' 'git status; git push -F origin main' 'ECHO $MY_TOKEN' 'ENV' 'CAT .env'; do
+  nocase_start "$c"
 done
 
 # lib.sh: frontmatter_already_manual is true only when the awk pass of the lean hooks would find nothing to do.
