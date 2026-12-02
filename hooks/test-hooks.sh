@@ -59,8 +59,8 @@ rewrite() { # rewrite <expected-command> <command>
 unset SCOOP # lib.sh reads it on Windows, and nuc8 has it set (D:\Scoop): the Scoop checks below set their own
 fixtures=$(mktemp -d "${TMPDIR:-/tmp}/hooks-fixtures.XXXXXX") || { echo "FAIL: cannot create the fixture folder"; exit 1; }
 trap 'rm -rf "$fixtures"' EXIT # later traps repeat this; an empty path above would write to /
-tools=$fixtures/tools bare=$fixtures/bare fj=$fixtures/fj
-mkdir "$tools" "$bare" "$fj" || { echo "FAIL: cannot create the fixture folders"; exit 1; }
+tools=$fixtures/tools bare=$fixtures/bare
+mkdir "$tools" "$bare" || { echo "FAIL: cannot create the fixture folders"; exit 1; }
 for t in rg fd eza sd; do printf '#!/bin/sh\n' > "$tools/$t"; chmod +x "$tools/$t"; done
 for t in jq dirname cat; do printf '#!/bin/sh\nexec "%s" "$@"\n' "$(type -P "$t")" > "$bare/$t"; chmod +x "$bare/$t"; done
 
@@ -769,16 +769,6 @@ handoff() { # handoff <expected: warn|none> <herdr-env> <fill or empty>
 handoff none 1 35; handoff none 0 50; handoff warn 1 36; handoff none 1 80
 rm -rf "$ctx_tmp"
 
-# format-json.sh must write LF. A native jq.exe on Windows writes CRLF unless lib.sh adds -b.
-printf '{"a":1,"b":[2,3]}\n' > "$fj/x.json"
-printf '{"tool_name":"Write","tool_input":{"file_path":"%s"}}' "$fj/x.json" | ./format-json.sh 2>/dev/null
-checks=$((checks + 1))
-lines=$(wc -l < "$fj/x.json"); crs=$(tr -cd '\r' < "$fj/x.json" | wc -c)
-if [ "$((lines))" -lt 3 ] || [ "$((crs))" -ne 0 ]; then
-  echo "FAIL format-json.sh: expected a formatted file with LF only, got $((lines)) lines and $((crs)) CR"
-  fail=$((fail + 1))
-fi
-
 # bash-guards.sh: the direct answers, an empty command, and more commands compared with the six guards (same_six, above).
 check bash-guards.sh deny 'git reset --hard'; check bash-guards.sh deny 'env'; check bash-guards.sh deny 'cat docker-compose.yml'
 check bash-guards.sh deny 'gh pr view 12'; check bash-guards.sh deny 'curl https://example.com'
@@ -916,7 +906,7 @@ checks=$((checks + 1)); [ "$gs" = "$fixtures/scoop2/apps/jq/current" ] || { echo
 gs=$(SCOOP=$fixtures/scoop3 HOME=$fixtures PATH="$fixtures/scoop/shims:$PATH" "$BASH" -c 'OSTYPE=msys; source ./lib.sh; echo "${PATH%%:*}"')
 checks=$((checks + 1)); [ "$gs" = "$fixtures/scoop/shims" ] || { echo "FAIL lib.sh: SCOOP set to a root with no jq must not fall back to HOME/scoop: $gs"; fail=$((fail + 1)); }
 # The scripts that call jq without a guard of their own source lib.sh too. The Scoop folder holds a logging jq, so a run
-# that starts it proves that the script put the folder first. status-line.sh calls the network, so only the lint below covers it.
+# that starts it proves that the script put the folder first.
 mkdir -p "$fixtures/.claude/plugins"; echo '{}' > "$fixtures/.claude/plugins/installed_plugins.json"
 scoop_jq() { # scoop_jq <folder> <script>: run from the folder with the bare script name, the script starts the jq of the Scoop folder
   checks=$((checks + 1)); : > "$fixtures/jq.log"

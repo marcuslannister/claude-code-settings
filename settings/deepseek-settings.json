@@ -36,9 +36,5 @@
       "Read(**/*.key)"
     ],
     "ask": []
-  },
-  "statusLine": {
-    "type": "command",
-    "command": "~/.claude/status-line.sh"
   }
 }

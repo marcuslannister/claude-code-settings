@@ -1,6 +1,6 @@
 # Cache-aware cumulative session cost in the status line
 
-Status: accepted
+Status: retired. `status-line.sh` was removed, and `context-bar.sh` does not compute cost.
 
 The status line's `Cost` is computed as **cumulative session spend** — summed
 across the transcript's distinct messages (deduped by `.message.id`, since a
@@ -28,5 +28,5 @@ Claude Code's token mix — at 10× their real 0.1× rate.
   content block (thinking, text, tool_use), each repeating the identical usage
   object; summing rows would multiply cost by the per-response row count
   (observed ~3.3× on a real session). One usage record is counted per message.
-- **Cost is suppressed in Proxy mode** (see [[CONTEXT.md]] → Proxy mode), since
+- **Cost is suppressed in Proxy mode**, since
   first-party list prices do not reflect what a proxied user actually pays.
