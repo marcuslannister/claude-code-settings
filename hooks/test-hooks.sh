@@ -7,13 +7,15 @@ cd "$(dirname "$0")" || exit 1
 MODERN=./enforce-modern-cli.sh
 fail=0 checks=0
 
-# A native jq.exe reads stdin in text mode and drops the CR of a CR LF, and -b keeps it (lib.sh sets -b for the hooks): without it a CR LF fixture reaches the hook as a plain LF.
-case $OSTYPE in msys* | cygwin*) jqb=-b ;; *) jqb= ;; esac
-payload() { printf '%s' "$1" | jq $jqb -Rsc '{tool_name:"Bash",tool_input:{command:.}}'; } # stdin, not --arg: MSYS rewrites a /usr/bin/... argument for a native jq.exe
+# The jq of the hooks, from the one place: on Windows lib.sh makes `jq` a wrapper that adds -b and puts the direct Scoop jq first. A native jq.exe
+# reads stdin in text mode and drops the CR of a CR LF, so a call that skips the wrapper turns a CR LF fixture into a plain LF (the lint below
+# fails for such a call). Every `jq` in this file is that wrapper.
+source ./lib.sh
+payload() { printf '%s' "$1" | jq -Rsc '{tool_name:"Bash",tool_input:{command:.}}'; } # stdin, not --arg: MSYS rewrites a /usr/bin/... argument for a native jq.exe
 # The encoder must keep a CR: one payload decodes to the bytes it was made from, so a CR LF fixture reaches the hook as CR LF (the text is built
 # outside `$(...)`: Git Bash would drop the CR when it parses the substitution).
 crlf_text=$'a\r\nb'
-checks=$((checks + 1)); crlf_back=$(payload "$crlf_text" | jq $jqb -r '.tool_input.command')
+checks=$((checks + 1)); crlf_back=$(payload "$crlf_text" | jq -r '.tool_input.command')
 [[ $crlf_back == "$crlf_text" ]] || { echo "FAIL payload(): a CR LF did not survive the round trip, got $(printf %s "$crlf_back" | od -An -c | tr -s ' ')"; fail=$((fail + 1)); }
 
 # Prints the hook's decision, or `none` when it stayed silent or emitted junk.
@@ -60,7 +62,7 @@ trap 'rm -rf "$fixtures"' EXIT # later traps repeat this; an empty path above wo
 tools=$fixtures/tools bare=$fixtures/bare fj=$fixtures/fj
 mkdir "$tools" "$bare" "$fj" || { echo "FAIL: cannot create the fixture folders"; exit 1; }
 for t in rg fd eza sd; do printf '#!/bin/sh\n' > "$tools/$t"; chmod +x "$tools/$t"; done
-for t in jq dirname cat; do printf '#!/bin/sh\nexec "%s" "$@"\n' "$(command -v "$t")" > "$bare/$t"; chmod +x "$bare/$t"; done
+for t in jq dirname cat; do printf '#!/bin/sh\nexec "%s" "$@"\n' "$(type -P "$t")" > "$bare/$t"; chmod +x "$bare/$t"; done
 
 # Isolate the Anvil probe cache from the real one (/tmp/.anvil-probe-$UID) so these checks never race a
 # live Claude Code session's redirect decisions, and clean up via trap so an interrupted run can't leave
@@ -113,7 +115,7 @@ mkdir "$fixtures/nojq" "$fixtures/nohome"
 # on PATH on Windows, and the jq beside it logs each call and runs the real jq. The no-jq checks must not see it.
 sj=$fixtures/scoop/apps/jq/current
 mkdir -p "$sj" "$fixtures/scoop/shims"; : > "$sj/jq.exe"; chmod +x "$sj/jq.exe"
-printf '#!/bin/sh\necho used >> "%s/jq.log"\nexec "%s" "$@"\n' "$fixtures" "$(command -v jq)" > "$sj/jq"; chmod +x "$sj/jq"
+printf '#!/bin/sh\necho used >> "%s/jq.log"\nexec "%s" "$@"\n' "$fixtures" "$(type -P jq)" > "$sj/jq"; chmod +x "$sj/jq"
 none_out() { # none_out <label> <PATH> <stdin text> [<OSTYPE>]
   checks=$((checks + 1)); gn=$(HOME=$fixtures/nohome OSTYPE=${4:-$OSTYPE} PATH=$2 "$BASH" ./bash-guards.sh <<<"$3" 2>/dev/null); gr=$?
   [ -z "$gn" ] && [ "$gr" -eq 0 ] || { echo "FAIL bash-guards.sh: $1: expected no output and status 0, got status $gr and: $gn"; fail=$((fail + 1)); }
@@ -651,7 +653,7 @@ check block-git-destructive.sh deny $'git push $$$\'x\' \\\n --force' # `$$`, th
 # The join is read from the text that strip_heredocs gives back, not from a guard answer: the splitter cuts a command at every `(` and `)`, so a
 # flag after `$(...)` is a segment of its own that no guard reads, with or without a continuation (`git push $(printf origin) --force` is allowed on the base too).
 scan_text() { # scan_text <command> [OSTYPE]: the text that strip_heredocs gives back
-  ( source ./lib.sh; [[ -n ${2:-} ]] && OSTYPE=$2; strip_heredocs "$1" )
+  ( [[ -n ${2:-} ]] && OSTYPE=$2; strip_heredocs "$1" )
 }
 nl=$'\n' bs_nl='\'$'\n'
 scan_row() { # scan_row <join|keep> <what bash prints> <label> <command>
@@ -935,6 +937,18 @@ for f in *.sh ../status-line/*.sh; do
     echo "FAIL $f: cuts BASH_SOURCE at the last slash with no fallback for a bare script name"; fail=$((fail + 1))
   fi
 done
+# Lint: no script calls jq around the wrapper of lib.sh (on Windows it adds -b, and the Scoop jq is first on PATH). A call that skips it is
+# `command jq`, a path to jq, `jq.exe`, or `$jqb`, and it turns a CR LF into a plain LF on a native jq.exe (Hooks CI run 46820374550). This is
+# every script of hooks/ and status-line/, test-hooks.sh too. A comment line is no call; the one allowed place is the wrapper line of lib.sh.
+# The patterns are written so that their own lines do not match them. A variable that holds a path to jq (a stand-in in a fixture) is not caught.
+cmdpos='(^|[;&|({`]|[$][(]|exec[[:space:]])[[:space:]]*' # where a command starts
+jq_bypass="(^|[^[:alnum:]_-])command[[:space:]]+jq([[:space:]]|\$)|[\$][{]?jqb|${cmdpos}\"?[^[:space:];&|(\`]*/jq([.]exe)?\"?([[:space:]]|\$)|${cmdpos}jq[.]exe([[:space:]]|\$)"
+for f in *.sh ../status-line/*.sh; do
+  checks=$((checks + 1))
+  hits=$(grep -nE -- "$jq_bypass" "$f" | grep -vE '^[0-9]+:[[:space:]]*#')
+  [[ ${f##*/} == lib.sh ]] && hits=$(grep -vE '^[0-9]+:  jq\(\) \{ [c]ommand jq -b "\$@"; \}$' <<<"$hits")
+  [[ -z $hits ]] || { echo "FAIL $f: calls jq without the wrapper of lib.sh: ${hits//$'\n'/ | }"; fail=$((fail + 1)); }
+done
 # settings.json: the one bash-guards.sh entry has timeout 10. The old guards had 5 on two of the six, and one process now does all six.
 checks=$((checks + 1)); gt=$(jq -r '[.hooks.PreToolUse[].hooks[] | select(.command | contains("bash-guards.sh")) | .timeout] | join(",")' ../settings.json)
 [ "$gt" = 10 ] || { echo "FAIL settings.json: expected one bash-guards.sh entry with timeout 10, got [$gt]"; fail=$((fail + 1)); }
@@ -947,7 +961,7 @@ sl=../status-line/context-bar.sh slh=$fixtures/sl
 mkdir -p "$slh/home" "$slh/tmp" "$slh/bin" "$slh/crlf"
 printf '#!/bin/sh\n: > "%s/ran"\n' "$slh" > "$slh/bin/pwn"; chmod +x "$slh/bin/pwn"
 printf '%s\n' '{"message":{"usage":{"input_tokens":40000}}}' > "$slh/tr.jsonl"
-real_jq=$(command -v jq)
+real_jq=$(type -P jq) # type -P, not command -v: on Windows `jq` is a function here (the wrapper of lib.sh), and a stand-in that runs "jq" would run itself
 cat > "$slh/crlf/jq" <<EOF
 #!/bin/bash
 # a native jq.exe: CRLF at the end of every output line, unless -b is given
