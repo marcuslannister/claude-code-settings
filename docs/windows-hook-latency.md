@@ -93,13 +93,24 @@ Read the nuc8 columns with these notes:
 
 ## How to measure again
 
-The measuring script is not kept in the repo. The method:
+`hooks/measure-latency.sh <before-dir> <after-dir> [runs]` does the method below. Run these lines in the repository folder, on Windows in Git Bash. `core.autocrlf=false` keeps CR LF out of the scripts.
 
-1. **Revisions.** Read the base with `git archive <rev> hooks status-line | tar -x -C <dir>` (use `a9f2619` on the Mac, `a002bdf` on nuc8). The "after" is the working tree. Run both with the same inputs on the same machine, one after another.
-2. **Four fixed Bash events.** Each is a hook input `{"tool_name":"Bash","tool_input":{"command":...}}` with one of the commands in the table: `rg -n foo src`; `git add -A && git commit -m "feat: x" && git push origin main`; `ls -la`; and `cat > /tmp/notes.md <<'EOF'` with a 40-line body. Set `ANVIL_PROBE_CACHE` to a file that holds `no`, so that no run calls `emacsclient`.
-3. **Base, "in parallel".** Start the six old guard scripts with `&` and `wait`, as Claude Code starts the hooks of one event. "One after another" runs the same six in a row. "After" runs `hooks/bash-guards.sh`.
-4. **Status line.** `status-line/context-bar.sh` with one fixed input: a model name, `cwd`, a transcript with one message, an effort level, the five-hour and seven-day rate limits, and the prompt-cache fields, with a temporary `HOME`.
-5. **Lean hooks.** `ponytail-lean.sh` and `eli5-lean.sh` with a temporary `HOME` that holds five skills that are already patched.
-6. **Time.** 2 warm-up runs, then 20 runs. Wall time of each run from `EPOCHREALTIME` (bash 5, which Git Bash has). CPU is user+sys from the shell `time` over the 20 runs, divided by 20.
-7. **Program count.** Put logging shims for `jq`, `grep`, `cat`, `dirname`, `basename`, `date`, `mktemp`, `awk`, `cp`, `mv`, `rm`, `cut`, `wc`, `tr`, and `git` first on `PATH`. Each shim appends its name to a file and runs the real program. The number of lines is the number of programs. On Windows, run the "after" count with the Scoop prepend off, or the real `jq.exe` hides from the shim.
-8. **Paired timing** for a small change: alternate old and new runs (old, new, old, new, ...), and report the mean difference per pair, so that drift of the machine hits both the same.
+```bash
+git -c core.autocrlf=false worktree add /tmp/hooks-before <before-rev>
+git -c core.autocrlf=false worktree add /tmp/hooks-after origin/main
+bash /tmp/hooks-after/hooks/measure-latency.sh /tmp/hooks-before /tmp/hooks-after
+git worktree remove /tmp/hooks-before; git worktree remove /tmp/hooks-after
+```
+
+It prints a Markdown table and the machine facts, and keeps the same text in `${TMPDIR:-/tmp}/hook-latency-<time>.md`: send that one file. The header of the script gives `runs` and `HOOK_BASH`.
+
+The method:
+
+1. **Revisions.** One checkout for each, on the same machine. `a9f2619` as `<before-rev>` is the state before the changes of this document.
+2. **Four fixed Bash events:** `rg -n foo src`; a chain of `git add`, `commit`, and `push`; `ls -la`; and a heredoc with a 40-line body. `ANVIL_PROBE_CACHE` holds `no`, so no run calls `emacsclient`.
+3. **Old guards.** A checkout with no `hooks/bash-guards.sh` runs the six guard scripts in parallel, as Claude Code starts the hooks of one event. The script does not measure the "one after another" cell of the table.
+4. **Status line:** `context-bar.sh` with one fixed input, a temporary `HOME`, and a small temporary Git repository as `cwd`.
+5. **Lean hooks:** `ponytail-lean.sh` and `eli5-lean.sh` with five skills that are already patched.
+6. **Time.** 2 warm-up runs, then 20 runs. Wall time from `EPOCHREALTIME` (bash 5, which Git Bash has). CPU is user+sys from the shell `time` over 20 more runs.
+7. **Program count.** Logging shims first on `PATH`, for the names that the report lists. Another program (such as `mkdir`) is not counted. The Scoop prepend is off for the count, or the real `jq.exe` hides from the shim.
+8. **Paired timing:** before and after runs alternate, and the report gives the mean difference per pair, so that drift of the machine hits both the same.
