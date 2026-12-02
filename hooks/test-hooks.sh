@@ -95,7 +95,7 @@ same_six() { # same_six <PATH for the run> <hook input> [<guards that may crash>
   done
   [ -z "$bad" ] || { echo "FAIL bash-guards.sh: a reference guard crashed or printed nothing:$bad, for: $2"; fail=$((fail + 1)); return; }
   want=${dny:-${rw:-$ALLOW}}
-  got=$(PATH=$1 "$BASH" ./bash-guards.sh <<<"$2" 2>/dev/null); gst=$?
+  got=$(PATH=$1 "$BASH" ${GUARDS_O:+-O "$GUARDS_O"} ./bash-guards.sh <<<"$2" 2>/dev/null); gst=$? # GUARDS_O: a shell option of the hook shell
   [ "$gst" -eq 0 ] && [ "$got" = "$want" ] || { echo "FAIL bash-guards.sh: status $gst, or an answer that differs from the six guards, for: $2"; fail=$((fail + 1)); }
 }
 # An event with no command string gets no decision from bash-guards.sh (exit 0, no output), so the normal permission
@@ -708,14 +708,22 @@ check gh-json.sh allow 'git status; gh API --paginate x'; check gh-json.sh allow
 # 5. No guard starts grep: this is the whole point of the change. A grep that logs stands first on PATH.
 gl=$fixtures/greplog; mkdir "$gl"
 printf '#!/bin/sh\necho x >> "%s/grep.log"\nexec "%s" "$@"\n' "$fixtures" "$(command -v grep)" > "$gl/grep"; chmod +x "$gl/grep"
-nogrep() { # nogrep <command>: bash-guards.sh answers it without starting grep
+nogrep() { # nogrep <command>: bash-guards.sh answers it without starting grep. An empty log is no proof when the hook did not run.
   checks=$((checks + 1)); rm -f "$fixtures/grep.log"
-  PATH="$gl:$PATH" "$BASH" ./bash-guards.sh <<<"$(payload "$1")" > /dev/null 2>&1
+  ngo=$(PATH="$gl:$PATH" "$BASH" ./bash-guards.sh <<<"$(payload "$1")" 2>/dev/null); ngs=$?
+  case $ngs$(verdict "$ngo") in 0allow | 0deny) ;; *) echo "FAIL bash-guards.sh: status $ngs, or no allow or deny answer, so the grep log proves nothing, for: $1"; fail=$((fail + 1)); return ;; esac
   [ ! -s "$fixtures/grep.log" ] || { echo "FAIL bash-guards.sh: started grep for: $1"; fail=$((fail + 1)); }
 }
 nogrep 'git add -A && git commit -m "feat: x" && git push origin main'; nogrep 'git config core.hooksPath "x"'; nogrep 'git config --get core.hooksPath'
 nogrep 'git -c core.hooksPath=x commit -m y'; nogrep 'git worktree remove .claude/worktrees/a'; nogrep 'git checkout -- .'; nogrep 'git clean -n'
 nogrep 'gh pr view 1 --json title'; nogrep 'gh api --paginate x'; nogrep 'gh run view 1 --log'
+# 6. The guards are written for case-sensitive matching. A hook shell that starts with nocasematch on (an exported BASHOPTS on bash 4.1
+# and later; `bash -O` on every version, which is what these checks use) must still answer as the six guards do, which start with it off.
+nocase_start() { GUARDS_O=nocasematch; same_six "$PATH" "$(payload "$1")"; GUARDS_O=; }
+for c in 'gh PR view 1' 'gh pr view 1 --JSON' 'gh API --paginate x' 'gh pr view 1 --json x' 'git RESET --hard' 'git Restore .' 'git commit -N x' 'git push -F origin main' \
+  'git push --FORCE origin main' 'git Clean -fd' 'git CHECKOUT -- .' 'git config core.hooksPath x' 'git status; git push -F origin main' 'ECHO $MY_TOKEN' 'ENV' 'CAT .env'; do
+  nocase_start "$c"
+done
 
 # lib.sh: frontmatter_already_manual is true only when the awk pass of the lean hooks would find nothing to do.
 fm=$fixtures/fm.md

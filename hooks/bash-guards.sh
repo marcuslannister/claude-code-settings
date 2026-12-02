@@ -10,6 +10,8 @@ set -euo pipefail
 # Each function is the body of the script of the same name. Those scripts stay as the reference,
 # and test-hooks.sh checks that this script answers as they do: change both together.
 # Every guard ends with `return 0`, because a status 1 from its last test would stop `set -e`.
+# The guards are written for case-sensitive `=~`, `==`, and `case`; an exported BASHOPTS (bash 4.1 and later) or `bash -O` can turn nocasematch on.
+shopt -u nocasematch
 d=${BASH_SOURCE[0]%/*}; [[ $d == "${BASH_SOURCE[0]}" ]] && d=.
 source "$d/lib.sh"
 
@@ -35,17 +37,16 @@ read_command_text "$command"
 #  - `grep` reads one line at a time, and `^` and `$` of `[[ =~ ]]` are the ends of the string. A segment holds no newline
 #    (read_command_text splits there), so they agree. The raw command can hold one, so a pattern on it excludes it by hand.
 #  - A pattern that is a variable and not quoted is a regex for `[[ =~ ]]`, and `--paginate` needs no `--` as for grep.
-# `rxi` ignores case (a git config key is case-insensitive) and restores `nocasematch` at once: it also changes `case` and `==`.
+# `rxi` ignores case (a git config key is case-insensitive) and switches `nocasematch` off at once: it also changes `case` and `==`.
 # `args` is the local of the guard that calls arg and argi.
 eow='($|[^[:alnum:]_])'
 sep='([^[:alnum:]_].*)?'
 arg() { [[ $args =~ $1 ]]; }
 rxi() { # rxi <text> <pattern>
-  local rc=1 ncm
-  shopt -q nocasematch && ncm=-s || ncm=-u
+  local rc=1
   shopt -s nocasematch
   [[ $1 =~ $2 ]] && rc=0
-  shopt $ncm nocasematch
+  shopt -u nocasematch
   return $rc
 }
 argi() { rxi "$args" "$1"; }
