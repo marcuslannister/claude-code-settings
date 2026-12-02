@@ -634,11 +634,17 @@ for c in $'git push $(printf origin)#x \\\n --force' $'git push $((1+2))#x \\\n 
   checks=$((checks + 1)); gn=$(scan_lines "$c")
   [ "$gn" = 1 ] || { echo "FAIL lib.sh: strip_heredocs left $gn lines, so the \`\\\` and newline did not join: $c"; fail=$((fail + 1)); }
 done
-for c in $'(git status)# x \\\ngit reset --hard' $'git status | (cat)# x \\\ngit reset --hard' $'git push $(printf origin) #x \\\ngit reset --hard'; do
+for c in $'(git status)# x \\\ngit reset --hard' $'git status | (cat)# x \\\ngit reset --hard' $'git push $(printf origin) #x \\\ngit reset --hard' \
+  $'f()# note \\\n{ git reset --hard; }; f' $'function f()# note \\\n{ git reset --hard; }; f'; do
   checks=$((checks + 1)); gn=$(scan_lines "$c")
   [ "$gn" = 2 ] || { echo "FAIL lib.sh: strip_heredocs left $gn lines, but the \`#\` starts a comment and the next line is a command: $c"; fail=$((fail + 1)); }
 done
 check block-git-destructive.sh deny $'git status | (cat)# x \\\ngit reset --hard'
+# `()` after a name declares a function, so its `)` ends the word: a `#` after it starts a comment, and the body on the next line is a
+# command of its own. (`x=(...)` is different: bash reads `x=(1 2)#z` as one word.) The guard check uses an `if` body, because no guard
+# reads inside `{ ...; }`: `{ git reset --hard; }` answers allow by itself, so a brace body cannot show the join (the scan checks above do).
+check block-git-destructive.sh deny $'f()# note \\\nif git reset --hard; then :; fi; f'
+check block-git-destructive.sh deny $'function f()# note \\\nif git reset --hard; then :; fi; f'
 check block-git-destructive.sh allow $'echo $(printf x)#tag \\\n git reset --hard' # bash joins: `git reset --hard` is text for echo
 # Write, then run: a body that a later `bash`, `sh`, `.`, `source`, or `./file` runs is a script.
 check block-git-destructive.sh deny $'cat > /tmp/fix.sh <<\'EOF\'\ngit reset --hard origin/main\nEOF\nbash /tmp/fix.sh'

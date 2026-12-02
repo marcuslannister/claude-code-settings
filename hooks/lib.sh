@@ -200,7 +200,7 @@ strip_heredocs() {
   # for a continuation too, not only for a heredoc: `git push \` and `--force` on the next line were two commands.
   [[ $c == *'<<'* || $c == *'\'$'\n'* ]] || { printf '%s' "$c"; return; }
   for pass in 1 2; do
-    q="" pend="" out="" outside="" ps="" # ps: one letter for each open `(`, `e` inside a word (`$(`, `<(`), `g` a group
+    q="" pend="" out="" outside="" ps="" # ps: one letter for each open `(`, `e` inside a word (`$(`, `<(`, `x=(`), `g` another
     while IFS= read -r line || [[ -n $line ]]; do
       if [[ -n $pend ]]; then
         rec=${pend%%$'\n'*} mode=${rec%%:*} end=${rec#*:}
@@ -247,7 +247,7 @@ strip_heredocs() {
           ps+=e wb=1 # `<(...)` and `>(...)` are words too
           i=$((i + 1))
         elif [[ $ch == '(' ]]; then
-          ((wb)) && ps+=g || ps+=e # at a word start `(` opens a subshell; inside a word (`a=(1 2)`) it belongs to the word
+          [[ ${line:0:i} == *= ]] && ps+=e || ps+=g # `x=(` is part of a word; any other `(` (a subshell, `f()`) ends the word at its `)`
           wb=1
         elif [[ $ch == ')' ]]; then
           wb=1; [[ $ps == *e ]] && wb=0 # the `)` of a subshell is a boundary, the `)` of an expansion is not
