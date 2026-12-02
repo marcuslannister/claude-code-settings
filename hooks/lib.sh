@@ -196,6 +196,9 @@ runs_script() {
 strip_heredocs() {
   local c=$1 quiet=${2:-} keepall=0 sq="'" pass q pend out outside line nxt t rec mode end w i ch rest wb ps
   local open=$'^<<(-?)[[:space:]]*(([A-Za-z_]|\'[^\']*\'|"[^"]*"|\\\\.)([^[:space:];&|()<>\'"\\\\`$]|\'[^\']*\'|"[^"]*"|\\\\.)*)'
+  # Git Bash (msys and cygwin) drops every CR from the text it parses, even inside quotes, so `\` CR LF is a join there. The scan reads
+  # the text as that shell does. Mac and Linux keep the CR: see the `\` branch below.
+  case $OSTYPE in msys* | cygwin*) c=${c//$'\r'/} ;; esac
   # The scan is also the one place where `\` and a newline join (read_command_text splits at a newline), so it runs
   # for a continuation too, not only for a heredoc: `git push \` and `--force` on the next line were two commands.
   [[ $c == *'<<'* || $c == *'\'$'\n'* ]] || { printf '%s' "$c"; return; }
@@ -223,6 +226,7 @@ strip_heredocs() {
         elif [[ $ch == '\' ]]; then
           # `\` before CR LF does not join: bash (and zsh) keep the CR as an escaped character, and the next line is a
           # command of its own. A join would hide it: `echo x \` CR LF `git reset --hard` would read as one echo.
+          # (Git Bash has no CR left here: the strip at the top of the function took it, as that shell does.)
           if ((i == ${#line} - 1)) && { IFS= read -r nxt || [[ -n $nxt ]]; }; then
             line=${line:0:i}$nxt
             i=$((i - 1))

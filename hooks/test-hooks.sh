@@ -7,7 +7,9 @@ cd "$(dirname "$0")" || exit 1
 MODERN=./enforce-modern-cli.sh
 fail=0 checks=0
 
-payload() { printf '%s' "$1" | jq -Rsc '{tool_name:"Bash",tool_input:{command:.}}'; } # stdin, not --arg: MSYS rewrites a /usr/bin/... argument for a native jq.exe
+# A native jq.exe reads stdin in text mode and drops the CR of a CR LF, and -b keeps it (lib.sh sets -b for the hooks): without it a CR LF fixture reaches the hook as a plain LF.
+case $OSTYPE in msys* | cygwin*) jqb=-b ;; *) jqb= ;; esac
+payload() { printf '%s' "$1" | jq $jqb -Rsc '{tool_name:"Bash",tool_input:{command:.}}'; } # stdin, not --arg: MSYS rewrites a /usr/bin/... argument for a native jq.exe
 
 # Prints the hook's decision, or `none` when it stayed silent or emitted junk.
 verdict() { jq -r '.hookSpecificOutput.permissionDecision // "none"' 2>/dev/null <<<"$1" || echo none; }
@@ -572,11 +574,21 @@ check block-git-destructive.sh deny $'git push \\\n --force origin main'
 check block-git-destructive.sh deny $'git reset \\\n --hard'
 check block-git-destructive.sh deny $'git commit -m x \\\n --amend'
 check block-git-destructive.sh deny $'git push \\\n  origin \\\n  --force main' # two continuations
-# `\` before CR LF is not a join: bash and zsh keep the CR as an escaped character, and the next line is a command of its
-# own. So the first line hides nothing, and a join would hide the second (`echo x` would take `git reset --hard`).
-check block-git-destructive.sh deny $'echo x \\\r\ngit reset --hard'
-check block-git-destructive.sh deny $'git status \\\r\n  \\\r\ngit reset --hard'
-check block-git-destructive.sh allow $'git push \\\r\n  --force origin main' # runs `git push CR`, then the command `--force`: nothing is forced
+# `\` before CR LF: the answer follows the bash that runs the suite, and crlf_joins is read from a fresh "$BASH" (the text is built in a
+# variable, not inside `$(...)`: Git Bash would drop the CR when it parses the substitution).
+#   - Mac and Linux: not a join. bash and zsh keep the CR as an escaped character, and the next line is a command of its own. So the
+#     first line hides nothing, and a join would hide the second (`echo x` would take `git reset --hard`).
+#   - Git Bash (msys and cygwin): a join. It drops every CR of the text it parses, so `git push \` CR LF `--force` is `git push --force`,
+#     and a guard that did not join would miss the flag. scan_row below pins that strip_heredocs agrees with the bash on each platform.
+crlf_cmd=$'printf \'<%s>\' x \\\r\nprintf next'
+crlf_out=$("$BASH" -c "$crlf_cmd" 2>&1)
+case $crlf_out in
+  '<x><printf><next>') crlf_joins=1 cr_a=allow cr_b=allow cr_c=deny ;;
+  *) crlf_joins=0 cr_a=deny cr_b=deny cr_c=allow ;; # `git push CR` runs, then the command `--force`: nothing is forced
+esac
+check block-git-destructive.sh $cr_a $'echo x \\\r\ngit reset --hard'
+check block-git-destructive.sh $cr_b $'git status \\\r\n  \\\r\ngit reset --hard'
+check block-git-destructive.sh $cr_c $'git push \\\r\n  --force origin main'
 check block-git-destructive.sh allow $'git push \\\n  origin main' # a safe command split by `\` is not blocked
 check block-git-destructive.sh allow $'git commit -m x \\\n  --no-edit'
 # Not every `\` and newline is a join. `\\` is a backslash, so the newline after it ends the command; a comment does
@@ -670,8 +682,15 @@ scan_row 2 'ok' 'function f()'               "f()# note \\${nl}{ printf ok; }; f
 scan_row 2 'ok' 'function keyword'           "function f()# note \\${nl}{ printf ok; }; f"
 scan_row 2 'ok' 'function with an if body'   "f()# note \\${nl}if printf ok; then :; fi; f"
 scan_row 2 'ok' 'function, blank before #'   "f() # note \\${nl}{ printf ok; }; f"
-# `\` before CR LF: bash escapes the CR, not the LF. The CR is a word of its own (`<\r>`), and `printf next` is a command of its own
-scan_row 2 '<x><\r>next' 'backslash, CR, LF'   "printf '<%s>' x \\"$'\r'"${nl}printf next"
+# `\` before CR LF (crlf_cmd, set before the guard checks above). Mac and Linux: bash escapes the CR, not the LF. The CR is a word of its own
+# (`<\r>`), and `printf next` is a command of its own. Git Bash drops the CR, so the `\` and the LF join (`<printf>` is an argument of the first printf).
+if ((crlf_joins)); then scan_row 1 '<x><printf><next>' 'backslash, CR, LF (Git Bash)' "$crlf_cmd"
+else scan_row 2 '<x><\r>next' 'backslash, CR, LF' "$crlf_cmd"; fi
+# Every system also runs the scan as each shell reads it (OSTYPE picks the rule in lib.sh), so a Mac run covers the Git Bash rule and the reverse.
+for ot in msys:1 cygwin:1 darwin:2 linux-gnu:2; do
+  checks=$((checks + 1)); gn=$(OSTYPE=${ot%:*} scan_lines "$crlf_cmd")
+  [[ $gn == "${ot#*:}" ]] || { echo "FAIL lib.sh: OSTYPE=${ot%:*}: strip_heredocs left $gn lines for \`\\\` CR LF, expected ${ot#*:}"; fail=$((fail + 1)); }
+done
 check block-git-destructive.sh deny $'git status | (cat)# x \\\ngit reset --hard'
 # `()` after a name declares a function, so its `)` ends the word: a `#` after it starts a comment, and the body on the next line is a
 # command of its own. (`x=(...)` is different: bash reads `x=(1 2)#z` as one word.) The guard check uses an `if` body, because no guard
