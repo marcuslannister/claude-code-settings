@@ -107,11 +107,11 @@ strip_quotes() {
   printf '%s' "$c"
 }
 
-# Strips what hides a command word: a shell keyword (`if ls`), an environment
-# assignment (`FOO=1 git`), and a leading path (`/usr/bin/git`).
+# Strips what hides a command word: a shell keyword (`if ls`), the `{` of a brace group
+# (`{ ls; }`), an environment assignment (`FOO=1 git`), and a leading path (`/usr/bin/git`).
 normalize_segment() {
   local s=$1 first rest
-  while [[ $s =~ ^[[:space:]]*(if|then|elif|else|do|while|until|!)[[:space:]]+(.*)$ ]]; do
+  while [[ $s =~ ^[[:space:]]*(if|then|elif|else|do|while|until|!|[{])[[:space:]]+(.*)$ ]]; do
     s=${BASH_REMATCH[2]}
   done
   while [[ $s =~ ^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+(.*)$ ]]; do
@@ -291,18 +291,18 @@ strip_heredocs() {
 
 read_command() { read_command_text "$(jq -r '.tool_input.command // empty' <<<"$1")"; }
 
-# The same, for a caller that already holds the command text (bash-guards.sh gets it from its one jq call).
-read_command_text() {
-  local c seg="" separator="" operator char next i
-  c=$(strip_quotes "$(unwrap_shell "$(strip_heredocs "$1")")")
-  SEGMENTS=()
-  SEGMENT_SEPARATORS=()
+# Appends each command of TEXT to SEGMENTS, and the operator before it to SEGMENT_SEPARATORS.
+# With ONLY, a command that does not hold that text is left out.
+split_commands() {
+  local c=$1 only=${2:-} seg="" separator="" operator char next i
 
+  # The blank test is a glob: on bash 3.2, `${seg//[[:space:]]/}` took 3 s for a 4000-character command, and a hook that
+  # runs past its timeout checks nothing.
   for ((i = 0; i < ${#c}; i++)); do
     char=${c:i:1}
     case $char in
       ';'|'&'|'|'|'('|')'|'`'|$'\n')
-        if [[ -n ${seg//[[:space:]]/} ]]; then
+        if [[ $seg == *[![:space:]]* && $seg == *"$only"* ]]; then
           seg=$(normalize_segment "$seg")
           if [[ -n $seg ]]; then
             SEGMENTS+=("$seg")
@@ -326,12 +326,31 @@ read_command_text() {
     esac
   done
 
-  if [[ -n ${seg//[[:space:]]/} ]]; then
+  if [[ $seg == *[![:space:]]* && $seg == *"$only"* ]]; then
     seg=$(normalize_segment "$seg")
     if [[ -n $seg ]]; then
       SEGMENTS+=("$seg")
       SEGMENT_SEPARATORS+=("$separator")
     fi
   fi
+  return 0
+}
+
+# The same as read_command, for a caller that already holds the command text (bash-guards.sh gets it from its one jq call).
+read_command_text() {
+  # `$((...))` or `$(...)` with no parentheses inside, or a backtick pair. Groups 1 and 3 are the text around it.
+  local c joined sub='^(.*)(\$\(\([^()]*\)\)|\$\([^()]*\)|`[^`]*`)(.*)$'
+  c=$(strip_quotes "$(unwrap_shell "$(strip_heredocs "$1")")")
+  SEGMENTS=()
+  SEGMENT_SEPARATORS=()
+  split_commands "$c"
+  # That split cuts at `(`, `)`, and the backtick: it finds the command inside a substitution, but a flag after the
+  # substitution loses its command. So split once more, with each substitution as `$`: the greedy group 1 takes the last
+  # one first, so an inner one goes before its outer one. This only adds commands, so a guard that judges one command at a
+  # time loses no deny, also when the pair is wrong (a `case` pattern, `\)`). No `${v/text/}`: slow on bash 3.2.
+  # shortcut: parentheses inside a substitution that are not `$(` or `$((` stop the join; pair them if a real command needs it.
+  joined=$c
+  while [[ $joined =~ $sub ]]; do joined=${BASH_REMATCH[1]}'$'${BASH_REMATCH[3]}; done
+  [[ $joined == "$c" ]] || split_commands "$joined" '$'
   return 0
 }

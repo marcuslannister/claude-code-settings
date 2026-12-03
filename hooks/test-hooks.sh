@@ -441,6 +441,9 @@ redirect_decision deny  Bash '{"command":"git status --porcelain 2>/dev/null | w
 redirect_decision deny  Bash '{"command":"git --no-pager diff"}'
 redirect_decision deny  Bash '{"command":"git \\\n status"}' # `\` and a newline join the lines, so the read is whole
 redirect_decision deny  Bash '{"command":"git status \\\n --short"}'
+redirect_decision deny  Bash '{"command":"git log $(git rev-parse HEAD)"}' # both are reads
+redirect_decision allow Bash '{"command":"git log $(git rev-parse HEAD) --oneline"}' # the text after `)` is still a segment of its own
+redirect_decision allow Bash '{"command":"git branch `git status`"}' # `git branch` with an argument is not a read
 redirect_decision deny  Bash '{"command":"git -C /tmp/repo status --porcelain"}'
 redirect_decision deny  Bash '{"command":"git -c color.ui=never log -3"}'
 redirect_decision deny  Bash '{"command":"git -C /tmp/repo branch"}'
@@ -640,6 +643,47 @@ check block-git-destructive.sh allow $'git push $\'it\\\'s\' \\\n origin main'
 # `$$` is one expansion (the process ID), so a quote after it is a plain single quote and the `\` before the closing `'` is data.
 check block-git-destructive.sh deny $'git push $$\'x\\\' \\\n --force'
 check block-git-destructive.sh deny $'git push $$$\'x\' \\\n --force' # `$$`, then `$'x'`
+# A command in a `{ ...; }` group is a command (Kanzo #99).
+check block-git-destructive.sh deny '{ git reset --hard; }'
+check block-git-destructive.sh deny 'true && { git reset --hard; }'
+check block-git-destructive.sh deny '{ git push --force; } 2>&1'
+check block-git-destructive.sh deny $'true && {\n  git push --force\n}'
+check block-git-destructive.sh deny '{ { git reset --hard; }; }'
+check block-git-destructive.sh deny 'f() { git reset --hard; }; f'
+check block-git-destructive.sh allow "echo '{ git reset --hard; }'"
+check block-git-destructive.sh allow 'echo { git reset --hard'
+check block-git-destructive.sh allow 'echo }'
+check block-git-destructive.sh allow 'echo ${x} ${x:-y}'
+check block-git-destructive.sh allow '{ git worktree remove .claude/worktrees/a; }'
+check block-git-destructive.sh allow $'cat > /tmp/x <<\'EOF\'\n{ git reset --hard; }\nEOF'
+check block-env-dump.sh deny '{ env; }'
+check gh-json.sh deny '{ gh pr view 12; }'
+decision deny  '{ grep -r foo .; }'
+decision allow 'ps aux | { grep x; }'
+# A flag after `$(...)` or a backtick pair stays with its command (Kanzo #99).
+check block-git-destructive.sh deny 'git push $(git remote) --force'
+check block-git-destructive.sh deny 'git push `git remote` --force'
+check block-git-destructive.sh deny 'git reset $(printf x) --hard'
+check block-git-destructive.sh deny 'git push $(printf %s $(git remote)) --force'
+check block-git-destructive.sh deny 'git push $(git remote) `git branch --show-current` --force'
+check block-git-destructive.sh deny 'git reset HEAD~$((1+1)) --hard'
+check block-git-destructive.sh deny '{ git push $(git remote) --force; }'
+check block-git-destructive.sh deny $'git push $(\n  git remote\n) --force'
+check block-git-destructive.sh deny $'git push $(git remote) \\\n  --force'
+check block-git-destructive.sh deny 'git config core.hooksPath `echo /dev/null`'
+check block-env-dump.sh deny 'echo $(date) $GITHUB_TOKEN'
+check gh-json.sh deny 'gh api $(printf repos) --paginate'
+check block-git-destructive.sh allow 'git log $(git rev-parse HEAD) --oneline'
+check block-git-destructive.sh allow 'git push $(git remote) main'
+check block-git-destructive.sh allow 'echo $(git status) --force'
+check block-git-destructive.sh allow 'git push $(git remote); echo --force'
+check block-git-destructive.sh allow 'git push `git remote` && echo --force'
+# The command inside a substitution is still checked by itself, also where the pairing of `(` and `)` is wrong (a `case` pattern).
+check block-git-destructive.sh deny 'echo $(git reset --hard)'
+check block-git-destructive.sh deny 'x=`git push --force`'
+check block-git-destructive.sh deny 'echo $(echo $(git reset --hard))'
+check block-git-destructive.sh deny 'echo $({ git reset --hard; })'
+check block-git-destructive.sh deny 'echo $(case x in x) git reset --hard;; esac)'
 # The scan against real bash. Each row is a harmless `printf` command that ends in `\` and a newline. A fresh `"$BASH"` (the bash that runs this
 # suite, so /bin/bash 3.2 compares with 3.2) runs it, and bash shows if the `\` and newline joined: `<x#tag><joined>` is a join, `anext` is not.
 # strip_heredocs must give back the command text itself: with the one `\` and newline taken out for a join (the first word of the row is `join`),
@@ -650,8 +694,7 @@ check block-git-destructive.sh deny $'git push $$$\'x\' \\\n --force' # `$$`, th
 #   - `()` after a name (or after `function name`) declares a function, so its `)` ends the word. `x=(1 2)#z` is one word.
 #   - On Mac and Linux a `\` before CR LF is not a join: bash keeps the CR as an escaped character, and the next line is a command of its own.
 #     Git Bash drops every CR, so there it is a join (see crlf_joins above).
-# The join is read from the text that strip_heredocs gives back, not from a guard answer: the splitter cuts a command at every `(` and `)`, so a
-# flag after `$(...)` is a segment of its own that no guard reads, with or without a continuation (`git push $(printf origin) --force` is allowed on the base too).
+# The join is read from the text that strip_heredocs gives back, not from a guard answer, so a row fails on the scan alone.
 scan_text() { # scan_text <command> [OSTYPE]: the text that strip_heredocs gives back
   ( [[ -n ${2:-} ]] && OSTYPE=$2; strip_heredocs "$1" )
 }
