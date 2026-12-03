@@ -1,30 +1,29 @@
 # Give the hooks LF line ends on a Windows PC
 
-Runbook for an agent on a Windows PC whose repository checkout or `~/.claude` hooks have CR LF line ends (for example after a checkout with `core.autocrlf=true`). Since `.gitattributes` (`*.sh text eol=lf`), Git writes LF for `.sh` files, but an existing checkout keeps its old files until Git writes them again. Git Bash drops the CRs, so the hooks work either way; WSL or MSYS2 bash fails on them, and each copy carries them on.
+Runbook for an agent on a Windows PC whose repository checkout or `~/.claude` hooks have CR LF line ends (for example after a checkout with `core.autocrlf=true`). Since `.gitattributes` (`*.sh text eol=lf`), Git writes LF for `.sh` files, but an existing checkout keeps its old files until they are written again. Git Bash drops the CRs, so the hooks work either way; WSL or MSYS2 bash fails on them, and each copy carries them on.
 
 ## Rules
 
 - Run every command in Git Bash. `echo $OSTYPE` must print `msys`.
-- Change only line ends. Do not commit or push.
-- If a hook blocks a command, or a step fails, stop and report the step and the error. Do not work around it.
-- Count CRs only with `tr -cd '\r' < "$f" | wc -c`. Reason: Git Bash `grep` 3.0 matches `$'\r'` on every line of an LF file, and `grep -P '\r'` misses real CRs.
+- Run only the two commands below. If a hook blocks one, or the script prints `STOP` or `FAIL`, stop and report its output. Do not work around it.
+- Do not commit or push.
 
 ## Steps
 
-1. **Repository.** In `~/Projects/claude-code-settings` (if it is missing, stop and ask the user where it is): `git pull`. Done when `.gitattributes` contains `*.sh text eol=lf`.
-2. **Refresh the checkout.** If `git status --short` shows tracked changes (lines that do not start with `??`), stop and report them: the next command overwrites them. Otherwise run `git ls-files -z '*.sh' | xargs -0 rm -f && git checkout-index -f -u -a`. Done when `git status --short` again shows no tracked changes.
-3. **Back up the live copy.** `mkdir -p /tmp/claude-hooks-backup && cp -rp ~/.claude/hooks ~/.claude/status-line /tmp/claude-hooks-backup/`.
-4. **Convert the live copy.** `for f in ~/.claude/hooks/*.sh ~/.claude/status-line/*.sh; do tr -d '\r' < "$f" > "$f.lf" && cat "$f.lf" > "$f"; done`, then delete the `*.sh.lf` files. Reason: `cat >` writes into the same file, so its mode stays; the Bash guard can block `sed -i`.
+1. In `~/Projects/claude-code-settings` (if it is missing, stop and ask the user where it is): `git pull`.
+2. `bash ~/Projects/claude-code-settings/docs/windows-lf-line-ends.sh`
 
-## Verify
+The script changes only line ends:
 
-- **No CRs.** `for f in <files>; do [ "$(tr -cd '\r' < "$f" | wc -c)" -gt 0 ] && echo "$f"; done` for the repository `.sh` files (`git ls-files '*.sh'`) and for `~/.claude/hooks/*.sh ~/.claude/status-line/*.sh`. Expect no output.
-- **Syntax.** `bash -n` passes on every live `.sh` file.
-- **Same as the repository.** `diff -rq ~/.claude/hooks ~/Projects/claude-code-settings/hooks`, and the same for `status-line`. Expect no `differ` line for a `.sh` file; `Only in` lines are OK.
-- **The guard answers.** `printf '%s' '{"tool_name":"Bash","tool_input":{"command":"git push --force origin main"}}' | bash ~/.claude/hooks/bash-guards.sh` prints output that contains `deny`.
+- It stops before any change if the checkout has tracked changes or no `*.sh text eol=lf` line.
+- It converts the checkout's `.sh` files with `tr`, not with a forced `git checkout-index`, and runs `git add` on them so that Git records their new size. The blobs stay the same, so nothing is staged.
+- It backs up `~/.claude/hooks` and `~/.claude/status-line` to `/tmp/claude-hooks-backup`, then converts their `.sh` files.
+- It checks four things: no CR is left, the checkout is clean, `bash -n` passes on each live file, and `bash-guards.sh` denies a force push. On a failure, it prints the restore command.
 
-If a check fails, restore the live copy: `cp -rp /tmp/claude-hooks-backup/. ~/.claude/`.
+The `INFO` line lists live `.sh` files whose content differs from the checkout. That is not a failure: the live copy is older or newer than the checkout. Updating it is the user's decision.
+
+Tested on nuc8 (Git Bash 5.2.37, Git 2.53): an `autocrlf=true` checkout of `127a3cb` with a live copy of its hooks, then a pull. 21 repository and 19 live `.sh` files with CR became 0, all four checks passed, and a second run with a tracked change stopped.
 
 ## Report to the user
 
-Give, in this order: `git rev-parse --short HEAD` of step 1; the output of step 2; the result of each check; the backup path; and each step that failed, with its error.
+Give the full output of the script, and each command that failed or was blocked, with its error.
