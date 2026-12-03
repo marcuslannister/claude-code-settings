@@ -109,6 +109,7 @@ strip_quotes() {
 
 # Strips what hides a command word: a shell keyword (`if ls`), the `{` of a brace group
 # (`{ ls; }`), an environment assignment (`FOO=1 git`), and a leading path (`/usr/bin/git`).
+# Sets NORMALIZED, so that no caller needs `$( )`: that forks for each segment, and a long command has thousands.
 normalize_segment() {
   local s=$1 first rest
   while [[ $s =~ ^[[:space:]]*(if|then|elif|else|do|while|until|!|[{])[[:space:]]+(.*)$ ]]; do
@@ -132,7 +133,7 @@ normalize_segment() {
   fi
   # `read` trims both ends and splits off the first word.
   read -r first rest <<<"$s"
-  printf '%s' "${first##*/}${rest:+ $rest}"
+  NORMALIZED=${first##*/}${rest:+ $rest}
 }
 
 # Cached Anvil probe (60s TTL) — avoids spawning emacsclient on every hook fire.
@@ -303,7 +304,7 @@ split_commands() {
     case $char in
       ';'|'&'|'|'|'('|')'|'`'|$'\n')
         if [[ $seg == *[![:space:]]* && $seg == *"$only"* ]]; then
-          seg=$(normalize_segment "$seg")
+          normalize_segment "$seg"; seg=$NORMALIZED
           if [[ -n $seg ]]; then
             SEGMENTS+=("$seg")
             SEGMENT_SEPARATORS+=("$separator")
@@ -327,7 +328,7 @@ split_commands() {
   done
 
   if [[ $seg == *[![:space:]]* && $seg == *"$only"* ]]; then
-    seg=$(normalize_segment "$seg")
+    normalize_segment "$seg"; seg=$NORMALIZED
     if [[ -n $seg ]]; then
       SEGMENTS+=("$seg")
       SEGMENT_SEPARATORS+=("$separator")

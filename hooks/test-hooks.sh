@@ -684,6 +684,10 @@ check block-git-destructive.sh deny 'x=`git push --force`'
 check block-git-destructive.sh deny 'echo $(echo $(git reset --hard))'
 check block-git-destructive.sh deny 'echo $({ git reset --hard; })'
 check block-git-destructive.sh deny 'echo $(case x in x) git reset --hard;; esac)'
+# The splitter calls the normalizer in its own shell. A `$( )` there forks for each segment, and thousands of segments came near the 10 s
+# timeout of the hook. NORMALIZED is set here only when no subshell was between.
+checks=$((checks + 1)); [ "$( source ./lib.sh; read_command_text 'true; git status'; echo "${NORMALIZED:-}" )" = 'git status' ] \
+  || { echo "FAIL lib.sh: the splitter runs the normalizer in a subshell"; fail=$((fail + 1)); }
 # The scan against real bash. Each row is a harmless `printf` command that ends in `\` and a newline. A fresh `"$BASH"` (the bash that runs this
 # suite, so /bin/bash 3.2 compares with 3.2) runs it, and bash shows if the `\` and newline joined: `<x#tag><joined>` is a join, `anext` is not.
 # strip_heredocs must give back the command text itself: with the one `\` and newline taken out for a join (the first word of the row is `join`),
