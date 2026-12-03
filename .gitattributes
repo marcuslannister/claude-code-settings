@@ -1,0 +1,2 @@
+# Bash reads these; a Windows checkout with core.autocrlf=true would write CR LF.
+*.sh text eol=lf
