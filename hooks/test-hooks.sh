@@ -936,6 +936,22 @@ printf -- '---\nname: eli5\n---\nbody\n' > "$lean/p/skills/eli5/SKILL.md"
 HOME=$lean ./eli5-lean.sh; gf1=$(cat "$lean/p/skills/eli5/SKILL.md"); HOME=$lean ./eli5-lean.sh; gf2=$(cat "$lean/p/skills/eli5/SKILL.md")
 checks=$((checks + 1)); [ "$gf1" = $'---\nname: eli5\ndisable-model-invocation: true\n---\nbody' ] && [ "$gf2" = "$gf1" ] \
   || { echo "FAIL eli5-lean.sh: expected the flag once and no change on the second run, got: $gf2"; fail=$((fail + 1)); }
+# ponytail-lean.sh removes UserPromptSubmit from the plugin hooks once, and keeps the other events.
+mkdir -p "$lean/pt/skills" "$lean/pt/hooks"
+printf '{"plugins":{"ponytail@ponytail":[{"installPath":"%s"}]}}' "$lean/pt" > "$lean/.claude/plugins/installed_plugins.json"
+printf '{"hooks":{"SessionStart":[1],"UserPromptSubmit":[2]}}' > "$lean/pt/hooks/claude-codex-hooks.json"
+pth=$lean/pt/hooks/claude-codex-hooks.json
+HOME=$lean ./ponytail-lean.sh; pr1=$?; gp1=$(jq -c . "$pth"); gb1=$(cat "$pth")
+HOME=$lean ./ponytail-lean.sh; pr2=$?; gb2=$(cat "$pth")
+checks=$((checks + 1)); [ "$pr1$pr2" = 00 ] && [ "$gp1" = '{"hooks":{"SessionStart":[1]}}' ] && [ "$gb2" = "$gb1" ] \
+  || { echo "FAIL ponytail-lean.sh: expected exit 0, only SessionStart, and the same bytes on the second run, got: $pr1$pr2 $gb2"; fail=$((fail + 1)); }
+# A file that names UserPromptSubmit but cannot be patched (bad JSON, or the key outside .hooks) stays as it was, with exit 1.
+for bad in '{"hooks":{"UserPromptSubmit":' '{"UserPromptSubmit":[2]}'; do
+  printf '%s' "$bad" > "$pth"
+  HOME=$lean ./ponytail-lean.sh 2>/dev/null; pr=$?; pleft=("$lean"/pt/hooks/claude-codex-hooks.json.*)
+  checks=$((checks + 1)); [ "$pr" = 1 ] && [ "$(cat "$pth")" = "$bad" ] && [ ! -e "${pleft[0]}" ] \
+    || { echo "FAIL ponytail-lean.sh: for [$bad] expected exit 1, no change, no temp file; got $pr, $(cat "$pth"), ${pleft[*]}"; fail=$((fail + 1)); }
+done
 # On Windows (OSTYPE msys), lib.sh puts the Scoop jq folder before the Scoop shims.
 gs=$(HOME=$fixtures PATH="$fixtures/scoop/shims:$PATH" bash -c 'OSTYPE=msys; source ./lib.sh; echo "${PATH%%:*}"')
 checks=$((checks + 1)); [ "$gs" = "$fixtures/scoop/apps/jq/current" ] || { echo "FAIL lib.sh: Scoop jq folder not first on PATH: $gs"; fail=$((fail + 1)); }
