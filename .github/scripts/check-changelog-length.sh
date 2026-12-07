@@ -20,14 +20,23 @@ if ! git rev-parse --verify --quiet "$base^{commit}" >/dev/null; then
   exit 0
 fi
 
+# Run git diff on its own, not inside the loop: a failed diff (for example a bad head)
+# must stop the check with an error, not end the loop and print OK.
+diff=$(git diff --unified=0 --no-color "$range" -- CHANGELOG.md) || {
+  echo "::error::git diff failed for range $range, so the added bullets were not checked."
+  exit 1
+}
+
 bad=0
 while IFS= read -r line; do
+  [[ $line == "+- "* ]] || continue
+  line=${line#+}
   line=${line%$'\r'}
   if [ "${#line}" -gt "$limit" ]; then
     bad=$((bad + 1))
     echo "::error file=CHANGELOG.md::Added bullet is ${#line} characters (limit $limit): ${line:0:80}"
   fi
-done < <(git diff --unified=0 --no-color "$range" -- CHANGELOG.md | sed -n 's/^+\(- .*\)$/\1/p')
+done <<<"$diff"
 
 if [ "$bad" -gt 0 ]; then
   echo "::error::$bad CHANGELOG.md bullet(s) over $limit characters. Cut each to one line. Reason: the changelog rule is one-line bullets."
