@@ -46,9 +46,12 @@ while IFS= read -r path; do
   else
     dir=$(dirname "$path")
   fi
+  # A root is its own dirname: `/`, `.`, and in Git Bash `C:` too, so stop when the value stays.
   while [[ $dir != / && $dir != . ]]; do
     [[ -f $dir/.agent-scripts-copy ]] && deny_copy "$path" "$dir"
-    dir=$(dirname "$dir")
+    next=$(dirname "$dir")
+    [[ $next == "$dir" ]] && break
+    dir=$next
   done
 done <<<"$paths"
 

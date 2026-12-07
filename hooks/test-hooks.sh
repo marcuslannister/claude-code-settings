@@ -507,6 +507,30 @@ git -C "$copy_root" init -q && echo '/copy/' > "$copy_root/.gitignore"
 copy_decision deny  mcp__anvil-emacs-eval__sexp-rename-symbol "{\"scope\":\"$copy_root\"}"
 copy_decision allow Edit  "{\"file_path\":\"$copy_root/plain/SKILL.md\"}"
 copy_decision allow mcp__anvil-emacs-eval__data-set-path "{\"file\":\"$copy_root/plain/x.json\",\"path\":\"a.b\"}"
+# Git Bash: dirname of a drive root is the drive root, so a walk that waits for `/` or `.` never ends. The shim mimics that
+# (macOS dirname "C:" gives `.`) and gives up after 20 calls, so a regression fails here instead of hanging the suite.
+mkdir -p "$copy_root/shim"
+cat > "$copy_root/shim/dirname" <<'SHIM'
+#!/bin/bash
+n=$(( $(cat "$DIRNAME_COUNT" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$DIRNAME_COUNT"
+if (( n > 20 )); then echo /; exit 0; fi
+case $1 in
+  [A-Za-z]:*) printf '%s\n' "${1%[/\\]*}" ;;
+  *) PATH=${PATH#"${BASH_SOURCE[0]%/*}:"}; exec dirname "$@" ;;
+esac
+SHIM
+chmod +x "$copy_root/shim/dirname"
+for dp in 'C:/x/y.md' 'C:\x\y.md' 'C:/y.md'; do
+  checks=$((checks + 1))
+  echo 0 > "$copy_root/count"
+  json=$(printf %s "$dp" | jq -Rsc '{tool_name:"Edit",tool_input:{file_path:.}}')
+  actual=$(verdict "$(printf %s "$json" | DIRNAME_COUNT="$copy_root/count" PATH="$copy_root/shim:$PATH" ./block-skill-copy-edit.sh 2>/dev/null)")
+  calls=$(cat "$copy_root/count")
+  if [ "$actual" != allow ] || [ "$calls" -gt 5 ]; then
+    echo "FAIL block-skill-copy-edit.sh: drive path $dp gave $actual after $calls dirname calls (expected allow, at most 5)"
+    fail=$((fail + 1))
+  fi
+done
 reason=$(printf '{"tool_name":"Edit","tool_input":{"file_path":"%s"}}' "$copy_root/copy/refs/notes.md" | ./block-skill-copy-edit.sh | jq -r '.hookSpecificOutput.permissionDecisionReason')
 checks=$((checks + 1)); [[ $reason == *"$copy_root/source/refs/notes.md"* ]] || { echo "FAIL block-skill-copy-edit.sh: reason does not name the source file: $reason"; fail=$((fail + 1)); }
 
