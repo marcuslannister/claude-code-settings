@@ -1,0 +1,28 @@
+# Changelog bullet length: fail when a pull request or a push to main adds a CHANGELOG.md
+# bullet over 400 characters. The rule is one-line bullets. Old long bullets are not checked.
+name: Changelog
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  bullet-length:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Full history: the diff starts at the base sha, which a depth-1 checkout does not have.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      # Three dots on a pull request: the diff starts at the merge base, so a bullet that
+      # main changed after the branch point does not count as added.
+      - name: Check the length of added bullets
+        env:
+          RANGE: ${{ github.event_name == 'pull_request' && format('{0}...{1}', github.event.pull_request.base.sha, github.event.pull_request.head.sha) || format('{0}..{1}', github.event.before, github.sha) }}
+        run: bash .github/scripts/check-changelog-length.sh "$RANGE"
