@@ -10,10 +10,6 @@ A curated collection of Claude Code settings.
 
 - [~/.claude/settings.json](settings.json) is not configured via Claude Code Plugin, you'd need to configure it manually.
 
-## Agents
-
-The `agents/` directory contains specialized AI [subagents](https://docs.anthropic.com/en/docs/claude-code/sub-agents) that extend Claude Code's capabilities.
-
 ## Settings
 
 [Sample Settings](settings/README.md) - pre-configured `settings.json` examples for various model providers: Vertex AI, Azure AI, Azure AI Foundry, GitHub Copilot, LiteLLM, DeepSeek, Qwen, SiliconFlow, MiniMax and OpenRouter.
