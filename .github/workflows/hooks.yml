@@ -18,7 +18,8 @@ jobs:
       matrix:
         os: [macos-latest, ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    # Windows takes 11 to 16 minutes (2026-12); a timeout shows as a cancelled job with no FAIL line.
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash

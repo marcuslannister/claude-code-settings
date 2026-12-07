@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `.github/workflows/hooks.yml`: raise `timeout-minutes` from 20 to 30. The Windows job now takes 11 to 16 minutes, and a timeout shows as a cancelled job with no FAIL line.
 - `hooks/AGENTS.md`: for a Windows check, push a branch or open a PR so the `windows-latest` CI job runs; use a real Windows machine only for timing or a live session, on a checkout at the same commit.
 - Add a CI check (`.github/workflows/changelog.yml`, `.github/scripts/check-changelog-length.sh`) that fails a pull request or a push to `main` when it adds a `CHANGELOG.md` bullet over 400 characters. It checks added lines only, so old long bullets do not fail it. It prints each long bullet with its length and first 80 characters.
 - Fix `hooks/block-skill-copy-edit.sh` hanging on a Windows path (`C:/x/y.md`, `C:\x\y.md`). The walk up to `/` or `.` ended never in Git Bash, where `dirname C:` returns `C:`, so each Edit or Write with a drive path hung. The walk now stops when `dirname` returns its own input. The programs on the hook path do not change (one `dirname` per level, as before). `hooks/test-hooks.sh` has 3 new checks (1280 passed on bash 5; 1279 on `/bin/bash` 3.2.57, which skips one check) with a `dirname` shim that acts like Git Bash and gives up after 20 calls, so a regression fails the check and does not hang the suite; with the old loop the 3 checks fail (21 `dirname` calls each).
