@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `settings.json`: lower the `claude-opus-5-5` effort level in `modelSettings` from `high` to `medium`.
 - `.github/workflows/hooks.yml`: raise `timeout-minutes` from 20 to 30. The Windows job now takes 11 to 16 minutes, and a timeout shows as a cancelled job with no FAIL line.
 - `hooks/AGENTS.md`: for a Windows check, push a branch or open a PR so the `windows-latest` CI job runs; use a real Windows machine only for timing or a live session, on a checkout at the same commit.
 - Add a CI check (`.github/workflows/changelog.yml`, `.github/scripts/check-changelog-length.sh`) that fails a pull request or a push to `main` when it adds a `CHANGELOG.md` bullet over 400 characters. It checks added lines only, so old long bullets do not fail it. It prints each long bullet with its length and first 80 characters.
