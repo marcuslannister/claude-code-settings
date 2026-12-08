@@ -206,6 +206,7 @@
     }
   },
   "alwaysThinkingEnabled": true,
+  "disableBundledSkills": true,
   "effortLevel": "high",
   "modelSettings": {
     "claude-opus-5-5": {
