@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add `docs/fastsh-windows-design.md`: a design (not built) to use the fastsh MCP server on Windows only, with Windows-only hooks in managed settings and a Node guard that applies the Bash `deny` and `ask` rules to fastsh commands.
 - `settings.json`: set `disableBundledSkills` to `true`, as mattpocock/skills#1567 recommends. The `implement` and `implement-spec` skills call `code-review` by its bare name, and Claude Code can send that call to its built-in `code-review` skill, not to the plugin skill. The cost: all bundled skills go away, such as `update-config`, `loop`, `schedule`, and `run`.
 - `settings.json`: lower the `claude-opus-5-5` effort level in `modelSettings` from `high` to `medium`.
 - `.github/workflows/hooks.yml`: raise `timeout-minutes` from 20 to 30. The Windows job now takes 11 to 16 minutes, and a timeout shows as a cancelled job with no FAIL line.
