@@ -1,7 +1,7 @@
 #!/bin/bash
-# Shared command parsing for the PreToolUse Bash hooks.
+# Shared helpers for Claude Code hooks and the status line.
 #
-# read_command sets SEGMENTS and SEGMENT_SEPARATORS. Each normalised segment
+# read_command_text sets SEGMENTS and SEGMENT_SEPARATORS. Each normalised segment
 # starts at its command word. Its matching separator is the operator before it.
 #
 # The pipeline is: drop heredoc bodies -> unwrap nested shells -> remove remaining
@@ -47,6 +47,35 @@ frontmatter_already_manual() {
     esac
   done < "$1"
   return 1
+}
+
+# Adds `disable-model-invocation: true` right after NAME_LINE in the opening frontmatter of FILE.
+# Returns 0 when already manual or patched, 2 when NAME_LINE/frontmatter is missing (warns on stderr),
+# and non-zero on any other error. Cleans up its temp file on every path.
+patch_skill_manual() {
+  local file=$1 name_line=$2 caller=$3 tmp rc=0
+  frontmatter_already_manual "$file" "$name_line" && return 0
+  tmp=$(mktemp "$file.XXXXXX") || return 1
+  cp -p "$file" "$tmp" || { rm -f "$tmp"; return 1; }
+  awk -v n="$name_line" '
+    { l[NR] = $0 }
+    NR == 1 && $0 != "---" { bad = 1 }
+    NR > 1 && !end && $0 == "---" { end = NR }
+    !end && $0 == n { name = NR }
+    !end && $0 == "disable-model-invocation: true" { flag = 1 }
+    END {
+      if (bad || !end || !name) exit 2
+      if (flag) exit 3
+      for (i = 1; i <= NR; i++) { print l[i]; if (i == name) print "disable-model-invocation: true" }
+    }
+  ' "$file" > "$tmp" || rc=$?
+  case $rc in
+    0) mv -f "$tmp" "$file" ;;
+    3) rm -f "$tmp"; rc=0 ;;
+    2) rm -f "$tmp"; printf '%s: no name line in the frontmatter of %s; patch skipped\n' "$caller" "$file" >&2 ;;
+    *) rm -f "$tmp" ;;
+  esac
+  return "$rc"
 }
 
 # Constant payload, so the common case (every guard allowing) spawns no jq.
@@ -134,32 +163,6 @@ normalize_segment() {
   # `read` trims both ends and splits off the first word.
   read -r first rest <<<"$s"
   NORMALIZED=${first##*/}${rest:+ $rest}
-}
-
-# Cached Anvil probe (60s TTL) — avoids spawning emacsclient on every hook fire.
-# Returns 0 if the Emacs daemon answers, 1 otherwise. Shared by any hook that
-# needs to know whether an Anvil MCP redirect is available before it fires.
-# ANVIL_PROBE_CACHE overrides the cache path (tests use an isolated file so
-# they never race the real probe a concurrent Claude Code session relies on).
-anvil_available() {
-  local cache="${ANVIL_PROBE_CACHE:-/tmp/.anvil-probe-${UID:-$(id -u)}}"
-  if [[ -f $cache ]]; then
-    local mtime now
-    # GNU first: GNU `stat -f` prints file system data and exits 1, not an mtime.
-    mtime=$(/usr/bin/stat -c %Y "$cache" 2>/dev/null || /usr/bin/stat -f %m "$cache" 2>/dev/null || echo 0)
-    [[ $mtime =~ ^[0-9]+$ ]] || mtime=0
-    now=$(date +%s)
-    if (( now - mtime < 60 )); then
-      [[ $(cat "$cache") == ok ]]
-      return
-    fi
-  fi
-  # --timeout bounds a stuck-but-listening daemon; without it a blocked
-  # socket hangs the probe (and every hook waiting on it) indefinitely.
-  if command -v emacsclient >/dev/null 2>&1 && emacsclient --timeout=2 -e t >/dev/null 2>&1; then
-    echo ok > "$cache"; return 0
-  fi
-  echo no > "$cache"; return 1
 }
 
 # True when the command runs a shell or a script, so a heredoc body may run as commands: a shell
@@ -290,8 +293,6 @@ strip_heredocs() {
   printf '%s' "${out%$'\n'}"
 }
 
-read_command() { read_command_text "$(jq -r '.tool_input.command // empty' <<<"$1")"; }
-
 # Appends each command of TEXT to SEGMENTS, and the operator before it to SEGMENT_SEPARATORS.
 # With ONLY, a command that does not hold that text is left out.
 split_commands() {
@@ -337,7 +338,7 @@ split_commands() {
   return 0
 }
 
-# The same as read_command, for a caller that already holds the command text (bash-guards.sh gets it from its one jq call).
+# Parses a Bash command string into SEGMENTS and SEGMENT_SEPARATORS.
 read_command_text() {
   # `$((...))` or `$(...)` with no parentheses inside, or a backtick pair. Groups 1 and 3 are the text around it.
   local c joined sub='^(.*)(\$\(\([^()]*\)\)|\$\([^()]*\)|`[^`]*`)(.*)$'

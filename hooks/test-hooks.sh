@@ -4,7 +4,7 @@
 # not an allow: index.ts blocks when a guard produces no decision, so a hook
 # that crashes must not read as "safe" here either.
 cd "$(dirname "$0")" || exit 1
-MODERN=./enforce-modern-cli.sh
+GUARDS=./bash-guards.sh
 fail=0 checks=0
 
 # The jq of the hooks, from the one place: on Windows lib.sh makes `jq` a wrapper that adds -b and puts the direct Scoop jq first. A native jq.exe
@@ -21,95 +21,49 @@ checks=$((checks + 1)); crlf_back=$(payload "$crlf_text" | jq -r '.tool_input.co
 # Prints the hook's decision, or `none` when it stayed silent or emitted junk.
 verdict() { jq -r '.hookSpecificOutput.permissionDecision // "none"' 2>/dev/null <<<"$1" || echo none; }
 
-check() { # check <script> <expected: allow|deny> <command>
+check() { # check <label> <expected: allow|deny> <command>
   checks=$((checks + 1))
-  actual=$(verdict "$(payload "$3" | "./$1" 2>/dev/null)")
+  actual=$(verdict "$(payload "$3" | "$GUARDS" 2>/dev/null)")
   if [ "$actual" != "$2" ]; then
     echo "FAIL $1: expected $2, got $actual for: $3"
     fail=$((fail + 1))
   fi
-  case " $SIX " in *" ${1%.sh} "*) same_six "$PATH" "$(payload "$3")" ;; esac
 }
 
 decision() { # decision <expected: allow|deny> <command>
   checks=$((checks + 1))
-  actual=$(verdict "$(payload "$2" | PATH="$tools:$PATH" "$MODERN" 2>/dev/null)")
+  actual=$(verdict "$(payload "$2" | PATH="$tools:$PATH" "$GUARDS" 2>/dev/null)")
   if [ "$actual" != "$1" ]; then
-    echo "FAIL enforce-modern-cli.sh: expected $1, got $actual for: $2"
+    echo "FAIL modern_guard: expected $1, got $actual for: $2"
     fail=$((fail + 1))
   fi
-  same_six "$tools:$PATH" "$(payload "$2")"
 }
 
 rewrite() { # rewrite <expected-command> <command>
   checks=$((checks + 1))
-  out=$(payload "$2" | PATH="$tools:$PATH" "$MODERN" 2>/dev/null)
+  out=$(payload "$2" | PATH="$tools:$PATH" "$GUARDS" 2>/dev/null)
   actual=$(jq -r '.hookSpecificOutput.updatedInput.command // empty' <<<"$out")
   if [ "$actual" != "$1" ]; then
-    echo "FAIL enforce-modern-cli.sh: expected rewrite $1, got $actual for: $2"
+    echo "FAIL modern_guard: expected rewrite $1, got $actual for: $2"
     fail=$((fail + 1))
   fi
-  same_six "$tools:$PATH" "$(payload "$2")"
 }
 
-# enforce-modern-cli.sh rewrites or denies toward a modern tool only when
-# `command -v` finds it. $tools holds empty stand-ins for rg, fd, eza, and sd, so
-# decision and rewrite do not depend on the machine. $bare holds only what the
-# hook runs (jq, dirname, cat) and no modern tool, so classic can test their absence.
+# modern_guard rewrites or denies toward a modern tool only when `command -v`
+# finds it. $tools holds empty stand-ins for rg, fd, eza, and sd, so decision
+# and rewrite do not depend on the machine. $bare holds only jq and no modern
+# tool, so classic can test their absence.
 unset SCOOP # lib.sh reads it on Windows, and nuc8 has it set (D:\Scoop): the Scoop checks below set their own
 fixtures=$(mktemp -d "${TMPDIR:-/tmp}/hooks-fixtures.XXXXXX") || { echo "FAIL: cannot create the fixture folder"; exit 1; }
 trap 'rm -rf "$fixtures"' EXIT # later traps repeat this; an empty path above would write to /
 tools=$fixtures/tools bare=$fixtures/bare
 mkdir "$tools" "$bare" || { echo "FAIL: cannot create the fixture folders"; exit 1; }
 for t in rg fd eza sd; do printf '#!/bin/sh\n' > "$tools/$t"; chmod +x "$tools/$t"; done
-for t in jq dirname cat; do printf '#!/bin/sh\nexec "%s" "$@"\n' "$(type -P "$t")" > "$bare/$t"; chmod +x "$bare/$t"; done
+for t in jq; do printf '#!/bin/sh\nexec "%s" "$@"\n' "$(type -P "$t")" > "$bare/$t"; chmod +x "$bare/$t"; done
 
-# Isolate the Anvil probe cache from the real one (/tmp/.anvil-probe-$UID) so these checks never race a
-# live Claude Code session's redirect decisions, and clean up via trap so an interrupted run can't leave
-# stale state behind. It is set before the first check, because same_six runs redirect-to-anvil.sh for every check.
-export ANVIL_PROBE_CACHE
-ANVIL_PROBE_CACHE=$(mktemp "${TMPDIR:-/tmp}/anvil-probe-test.XXXXXX")
-trap 'rm -f "$ANVIL_PROBE_CACHE"; rm -rf "$fixtures"' EXIT
-echo no > "$ANVIL_PROBE_CACHE"
-
-# bash-guards.sh must answer as the six guards do. The reference runs all six on the same input and PATH, as
-# Claude Code starts them (in parallel), and combines the answers: the first deny in settings order wins, else
-# the first rewrite (an allow with a changed command), else the constant allow. So a rewrite cannot hide the
-# deny of a later guard. Each reference guard must exit 0 and print an answer: a crash, or silence, fails the check.
-# The one exception: a caller can name guards in a third argument. Such a guard may exit 1 with no output, and only on
-# bash before 4.4, where `"${a[@]}"` on an empty array is unbound under set -u (the observed crash on /bin/bash 3.2).
-# Any other failure, or any other guard, fails the check.
-# Every helper in this file calls it, so each guard check also compares bash-guards.sh.
-# Same bytes also means the same reason text and the same rewrite. When you change a guard, change its copy in bash-guards.sh too.
 ALLOW='{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow"}}'
-SIX="block-git-destructive block-env-dump block-secret-file-read enforce-modern-cli gh-json redirect-to-anvil"
-if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) )); then OLD_BASH=1; else OLD_BASH=""; fi
-same_six() { # same_six <PATH for the run> <hook input> [<guards that may crash>]
-  local g i pids=() st o dny="" rw="" bad="" want got gst
-  checks=$((checks + 1))
-  touch "$ANVIL_PROBE_CACHE" # the probe cache expires after 60 s, and the suite now runs longer than that
-  for g in $SIX; do PATH=$1 "$BASH" "./$g.sh" <<<"$2" > "$fixtures/six.$g" 2>/dev/null & pids+=($!); done
-  i=0
-  for g in $SIX; do
-    wait "${pids[$i]}"; st=$?; i=$((i + 1)); o=$(<"$fixtures/six.$g")
-    if [ "$st" -ne 0 ] || [ -z "$o" ]; then
-      if [ -n "$OLD_BASH" ] && [ "$st" -eq 1 ] && [ -z "$o" ] && [[ " ${3:-} " == *" $g "* ]]; then continue; fi
-      bad="$bad $g(status $st)"; continue
-    fi
-    case $o in
-      "$ALLOW") ;;
-      *'"permissionDecision": "deny"'*) [ -n "$dny" ] || dny=$o ;;
-      *) [ -n "$rw" ] || rw=$o ;;
-    esac
-  done
-  [ -z "$bad" ] || { echo "FAIL bash-guards.sh: a reference guard crashed or printed nothing:$bad, for: $2"; fail=$((fail + 1)); return; }
-  want=${dny:-${rw:-$ALLOW}}
-  got=$(PATH=$1 "$BASH" ${GUARDS_O:+-O "$GUARDS_O"} ./bash-guards.sh <<<"$2" 2>/dev/null); gst=$? # GUARDS_O: a shell option of the hook shell
-  [ "$gst" -eq 0 ] && [ "$got" = "$want" ] || { echo "FAIL bash-guards.sh: status $gst, or an answer that differs from the six guards, for: $2"; fail=$((fail + 1)); }
-}
 # An event with no command string gets no decision from bash-guards.sh (exit 0, no output), so the normal permission
-# flow runs. The old guards allowed it, and on bash 3.2 they crashed. HOME has no Scoop, so that on Windows the Scoop
-# prepend of lib.sh cannot bring jq back in the no-jq test (nuc8 has Scoop).
+# flow runs. HOME has no Scoop, so that on Windows the Scoop prepend of lib.sh cannot bring jq back in the no-jq test.
 mkdir "$fixtures/nojq" "$fixtures/nohome"
 # A fake Scoop install under $fixtures (used as HOME by the Scoop checks below): jq.exe makes lib.sh put the folder first
 # on PATH on Windows, and the jq beside it logs each call and runs the real jq. The no-jq checks must not see it.
@@ -117,19 +71,18 @@ sj=$fixtures/scoop/apps/jq/current
 mkdir -p "$sj" "$fixtures/scoop/shims"; : > "$sj/jq.exe"; chmod +x "$sj/jq.exe"
 printf '#!/bin/sh\necho used >> "%s/jq.log"\nexec "%s" "$@"\n' "$fixtures" "$(type -P jq)" > "$sj/jq"; chmod +x "$sj/jq"
 none_out() { # none_out <label> <PATH> <stdin text> [<OSTYPE>]
-  checks=$((checks + 1)); gn=$(HOME=$fixtures/nohome OSTYPE=${4:-$OSTYPE} PATH=$2 "$BASH" ./bash-guards.sh <<<"$3" 2>/dev/null); gr=$?
+  checks=$((checks + 1)); gn=$(HOME=$fixtures/nohome OSTYPE=${4:-$OSTYPE} PATH=$2 "$BASH" "$GUARDS" <<<"$3" 2>/dev/null); gr=$?
   [ -z "$gn" ] && [ "$gr" -eq 0 ] || { echo "FAIL bash-guards.sh: $1: expected no output and status 0, got status $gr and: $gn"; fail=$((fail + 1)); }
 }
 
 classic() { # classic <command>: without the modern tools the hook allows it unchanged
   checks=$((checks + 1))
-  out=$(payload "$1" | PATH=$bare "$BASH" "$MODERN" 2>/dev/null)
+  out=$(payload "$1" | PATH=$bare "$BASH" "$GUARDS" 2>/dev/null)
   actual=$(jq -r '.hookSpecificOutput | .permissionDecision + (if .updatedInput then " rewritten" else "" end)' <<<"${out:-null}" 2>/dev/null)
   if [ "$actual" != allow ]; then
-    echo "FAIL enforce-modern-cli.sh: expected allow unchanged without modern tools, got '$actual' for: $1"
+    echo "FAIL modern_guard: expected allow unchanged without modern tools, got '$actual' for: $1"
     fail=$((fail + 1))
   fi
-  same_six "$bare:/usr/bin:/bin" "$(payload "$1")" # the other guards need grep and more than $bare holds
 }
 
 # Only removing a harness worktree under .claude/worktrees/ without --force is exempt.
@@ -294,8 +247,7 @@ check block-env-dump.sh allow 'set -x'
 check block-env-dump.sh deny 'if echo $GITHUB_TOKEN; then :; fi'
 check block-env-dump.sh deny 'echo "${GH_TOKEN}"'
 
-# The modern-CLI hook now owns exact `find` and `sed -i` rewrites.
-echo no > "$ANVIL_PROBE_CACHE"
+# modern_guard owns exact `find`, `ls`, `sed -i`, and BSD `stat -f` rewrites.
 
 decision deny  'grep -r foo .'
 # `stat -f` is denied only where stat is GNU. The stand-in answers --version like GNU; $bsd holds one that fails it.
@@ -400,84 +352,20 @@ classic 'ls -la'
 classic 'find . -name x'
 classic 'sed -i s/a/b/ f'
 
-# Flip the isolated probe cache to 'ok' for the Anvil checks.
-REDIRECT=./redirect-to-anvil.sh
-echo ok > "$ANVIL_PROBE_CACHE"
-
-redirect_decision() { # redirect_decision <expected: allow|deny> <tool_name> <tool_input-json>
-  checks=$((checks + 1))
-  actual=$(verdict "$(printf '{"tool_name":"%s","tool_input":%s}' "$2" "$3" | "$REDIRECT" 2>/dev/null)")
-  if [ "$actual" != "$1" ]; then
-    echo "FAIL redirect-to-anvil.sh: expected $1, got $actual for: $2 $3"
-    fail=$((fail + 1))
-  fi
-  rd=$(printf '{"tool_name":"%s","tool_input":%s}' "$2" "$3")
-  case $3 in
-    *'"command"'*) same_six "$PATH" "$rd" ;;
-    *) none_out "$2 call with no command" "$PATH" "$rd" ;; # bash-guards.sh gives no decision here; the old guards allowed
-  esac
-}
-
-redirect_decision deny  Bash '{"command":"git status"}'
-redirect_decision allow Bash '{"command":"git push origin main"}'
-redirect_decision deny  Bash '{"command":"git diff --stat"}'
-redirect_decision allow Bash '{"command":"git diff --cached --check"}'
-# A command of only Git reads (plus cd and pipeline consumers) goes to Anvil.
-redirect_decision deny  Bash '{"command":"cd /tmp/repo && git status && git log -3"}'
-redirect_decision deny  Bash '{"command":"git log -1 --format=%s | head -1"}'
-redirect_decision deny  Bash '{"command":"git rev-parse HEAD || git status"}'
-# Other work in the chain means no Anvil call can replace it, so the read runs.
-redirect_decision allow Bash '{"command":"git diff --check; git status"}'
-redirect_decision allow Bash '{"command":"git add f && git commit -m x && git push && git status --porcelain"}'
-redirect_decision allow Bash '{"command":"cd /tmp/repo && git rev-parse --show-toplevel; rg -n foo f.md"}'
-redirect_decision allow Bash '{"command":"git fetch -q origin && git log -1 HEAD..origin/main"}'
-redirect_decision allow Bash '{"command":"git status || echo failed"}'
-# A pipe stage or redirect with its own effect is other work too.
-redirect_decision allow Bash '{"command":"git status | tee /tmp/status"}'
-redirect_decision allow Bash '{"command":"git log -3 > /tmp/log.txt"}'
-redirect_decision allow Bash '{"command":"git log -3 | head -1 >> /tmp/log.txt"}'
-redirect_decision deny  Bash '{"command":"git status --porcelain 2>/dev/null | wc -l"}'
-# Global options must not hide the subcommand.
-redirect_decision deny  Bash '{"command":"git --no-pager diff"}'
-redirect_decision deny  Bash '{"command":"git \\\n status"}' # `\` and a newline join the lines, so the read is whole
-redirect_decision deny  Bash '{"command":"git status \\\n --short"}'
-redirect_decision deny  Bash '{"command":"git log $(git rev-parse HEAD)"}' # both are reads
-redirect_decision allow Bash '{"command":"git log $(git rev-parse HEAD) --oneline"}' # the text after `)` is still a segment of its own
-redirect_decision allow Bash '{"command":"git branch `git status`"}' # `git branch` with an argument is not a read
-redirect_decision deny  Bash '{"command":"git -C /tmp/repo status --porcelain"}'
-redirect_decision deny  Bash '{"command":"git -c color.ui=never log -3"}'
-redirect_decision deny  Bash '{"command":"git -C /tmp/repo branch"}'
-redirect_decision allow Bash '{"command":"git -C /tmp/repo branch -d old"}'
-redirect_decision deny  Bash '{"command":"git -C /tmp/repo worktree list"}'
-redirect_decision allow Bash '{"command":"git -C /tmp/repo push"}'
-redirect_decision allow Bash '{"command":"git --no-pager diff -- hooks/lib.sh"}'
-redirect_decision allow Bash '{"command":"git"}'
-redirect_decision deny  Bash '{"command":"curl https://example.com"}'
-redirect_decision deny  Bash '{"command":"curl -I https://example.com"}'
-redirect_decision allow Bash '{"command":"curl -X POST https://example.com -d foo"}'
-# Flags placed after the URL must still be scanned, not just token 2.
-redirect_decision allow Bash '{"command":"curl https://example.com --head -o out.html"}'
-redirect_decision allow Bash '{"command":"curl https://example.com -X POST -d foo"}'
-redirect_decision deny  Bash '{"command":"curl -fsSL https://example.com"}'
-redirect_decision deny  Bash '{"command":"curl --silent --location https://example.com"}'
-redirect_decision allow Bash '{"command":"curl -6 -s https://example.com"}'
-redirect_decision allow Bash '{"command":"curl -s -m 5 https://example.com/"}'
-redirect_decision allow Bash '{"command":"curl --resolve a.example.com:443:192.0.2.10 https://a.example.com/"}'
-redirect_decision allow Bash '{"command":"curl -sk -w %{http_code} https://example.com"}'
-redirect_decision deny  Bash '{"command":"curl -s https://example.com >/dev/null"}'
-redirect_decision deny  Bash '{"command":"curl -s https://example.com 2>/dev/null"}'
-redirect_decision allow Bash '{"command":"curl -s -m 5 https://example.com >/dev/null"}'
-redirect_decision allow Bash '{"command":"sed -i s/a/b/ f.txt"}'
-redirect_decision allow Bash '{"command":"sed -n 1,5p f.txt"}'
-redirect_decision allow Read '{"file_path":"./x.org"}'
-redirect_decision allow Read '{"file_path":"./x.md"}'
-redirect_decision allow Bash '{"command":"echo ok; sed -i s/a/b/ f.txt"}'
-redirect_decision allow Bash '{"command":"FOO=1 sed -i s/a/b/ f.txt"}'
-redirect_decision allow Bash '{"command":"/usr/bin/sed -i s/a/b/ f.txt"}'
+# Anvil routing is zero-hook (permissions.allow + agent-rules/tooling.md): standalone Git reads
+# and plain curl stay allowed in bash-guards.sh without probing Emacs (git worktree stays governed
+# by git_guard).
+for c in 'git status' 'git log -3' 'git diff --stat' 'git rev-parse HEAD' 'git branch' \
+  'curl https://example.com' 'curl -I https://example.com' 'curl -fsSL https://example.com'; do
+  check bash-guards.sh allow "$c"
+done
+check bash-guards.sh deny 'git worktree list'
+none_out 'Read call (.org)' "$PATH" '{"tool_name":"Read","tool_input":{"file_path":"./x.org"}}'
+none_out 'Read call (.md)' "$PATH" '{"tool_name":"Read","tool_input":{"file_path":"./x.md"}}'
 
 # A distributed skill copy carries a marker naming its source; edits go there.
 copy_root=$(mktemp -d "${TMPDIR:-/tmp}/skill-copy-test.XXXXXX")
-trap 'rm -f "$ANVIL_PROBE_CACHE"; rm -rf "$copy_root" "$fixtures"' EXIT
+trap 'rm -rf "$copy_root" "$fixtures"' EXIT
 mkdir -p "$copy_root/copy/refs" "$copy_root/plain"
 printf '%s\nskill-matrix\n' "$copy_root/source" > "$copy_root/copy/.agent-scripts-copy"
 
@@ -526,8 +414,8 @@ for dp in 'C:/x/y.md' 'C:\x\y.md' 'C:/y.md'; do
   json=$(printf %s "$dp" | jq -Rsc '{tool_name:"Edit",tool_input:{file_path:.}}')
   actual=$(verdict "$(printf %s "$json" | DIRNAME_COUNT="$copy_root/count" PATH="$copy_root/shim:$PATH" ./block-skill-copy-edit.sh 2>/dev/null)")
   calls=$(cat "$copy_root/count")
-  if [ "$actual" != allow ] || [ "$calls" -gt 5 ]; then
-    echo "FAIL block-skill-copy-edit.sh: drive path $dp gave $actual after $calls dirname calls (expected allow, at most 5)"
+  if [ "$actual" != allow ] || [ "$calls" -ne 0 ]; then
+    echo "FAIL block-skill-copy-edit.sh: drive path $dp gave $actual after $calls dirname calls (expected allow, 0 dirname calls)"
     fail=$((fail + 1))
   fi
 done
@@ -540,9 +428,6 @@ checks=$((checks + 1)); [[ $reason == *"$copy_root/source/refs/notes.md"* ]] || 
 hd_body=$'set\nenv\nexport\nprintenv\ndeclare -x\ngit reset --hard\ngit status\ngh pr view 1\ngrep -r x .'
 for hd in "<<'EOF'" '<<"EOF"' '<<\EOF' '<<EOF' '<< EOF'; do
   hd_cmd="cat >> /tmp/x.md $hd"$'\n'"$hd_body"$'\nEOF'
-  for h in block-env-dump.sh block-git-destructive.sh gh-json.sh block-secret-file-read.sh; do
-    check $h allow "$hd_cmd"
-  done
   decision allow "$hd_cmd"
   check block-env-dump.sh deny "$hd_cmd"$'\nenv'          # a command after the end word is still read
   check block-git-destructive.sh deny "$hd_cmd"$'\ngit reset --hard'
@@ -827,14 +712,13 @@ handoff() { # handoff <expected: warn|none> <herdr-env> <fill or empty>
 handoff none 1 35; handoff none 0 50; handoff warn 1 36; handoff none 1 80
 rm -rf "$ctx_tmp"
 
-# bash-guards.sh: the direct answers, an empty command, and more commands compared with the six guards (same_six, above).
+# bash-guards.sh: direct guard answers, empty/segmentless commands, and guard precedence.
 check bash-guards.sh deny 'git reset --hard'; check bash-guards.sh deny 'env'; check bash-guards.sh deny 'cat docker-compose.yml'
-check bash-guards.sh deny 'gh pr view 12'; check bash-guards.sh deny 'curl https://example.com'
+check bash-guards.sh deny 'gh pr view 12'; check bash-guards.sh allow 'curl https://example.com'
 check bash-guards.sh allow 'git commit -m x && git push origin main'; check bash-guards.sh allow ''
-# A command with no segment (only a separator or blanks) is allowed. These are the only fixtures with the crash exception of
-# same_six, and only for the three guards that crash on /bin/bash 3.2 (exit 1, no output).
+# A command with no segment (only a separator or blanks) is allowed.
 for c in ';' ' ' '&&'; do
-  check bash-guards.sh allow "$c"; same_six "$PATH" "$(payload "$c")" "block-git-destructive block-env-dump gh-json"
+  check bash-guards.sh allow "$c"
 done
 # The event cannot be read (bad JSON, or no jq), or it has no command string: no decision and status 0.
 none_out 'invalid JSON' "$PATH" 'not json'
@@ -852,15 +736,19 @@ none_out 'number command' "$PATH" '{"tool_name":"Bash","tool_input":{"command":5
 none_out 'a Read call' "$PATH" '{"tool_name":"Read","tool_input":{"file_path":"./x.md"}}'
 none_out 'empty command, no tool name' "$PATH" '{"tool_input":{"command":""}}'
 none_out 'empty command, Read tool' "$PATH" '{"tool_name":"Read","tool_input":{"command":""}}'
-for c in 'git status' 'git -C /tmp/r log -3 | head' 'git status; git reset --hard' 'bash -c "git clean -fd"' 'git push origin main' \
-  'env' 'echo $GITHUB_TOKEN' 'printenv HOME' 'cat .env' 'rg -v SECRET docker-compose.yml' 'grep -r foo .' 'ps aux | grep x' \
-  'ls -la' 'find . -name x' 'sed -i s/a/b/ f' 'stat -f %m f' 'gh pr view 1' 'gh pr view 1 --json title' 'curl -s https://example.com' \
-  $'sd \'a\nb\' c f' $'cat > /tmp/x <<\'EOF\'\nenv\nEOF' $'cat > /tmp/x <<\'EOF\'\nx\nEOF\ncat secrets.txt' 'true && (grep x f)' \
-  'git push -f origin main' 'git worktree prune' 'git commit --no-verify -m x' 'git config core.hooksPath x' 'gh api --paginate repos/o/r' \
-  'curl -I https://example.com' 'docker compose config' 'stat -f %m a > out' \
-  'env; git reset --hard' 'gh pr view 1; git reset --hard' 'cat .env; grep x f' 'grep x f; gh pr view 1' 'git status; gh pr view 1'; do # the last five hold two denies: the earlier guard answers
-  same_six "$tools:$PATH" "$(payload "$c")"
-done
+# Guard precedence: when two guards match, the earlier guard in bash-guards.sh answers.
+deny_has() { # deny_has <substring in reason> <command>
+  checks=$((checks + 1))
+  local out reason
+  out=$(payload "$2" | PATH="$tools:$PATH" "$GUARDS" 2>/dev/null)
+  reason=$(jq -r 'select(.hookSpecificOutput.permissionDecision == "deny") | .hookSpecificOutput.permissionDecisionReason // ""' <<<"$out")
+  [[ $reason == *"$1"* ]] || { echo "FAIL bash-guards.sh precedence: expected deny matching [$1], got [$out] for: $2"; fail=$((fail + 1)); }
+}
+deny_has 'git reset --hard' 'env; git reset --hard'
+deny_has 'git reset --hard' 'gh pr view 1; git reset --hard'
+deny_has 'secret values' 'cat .env; grep x f'
+deny_has 'Use rg instead of grep' 'grep x f; gh pr view 1'
+deny_has '--json' 'git status; gh pr view 1'
 
 # bash-guards.sh tests its patterns in the shell (arg, argi, rxi); the scripts run `grep -E`. Each check below runs the reference
 # script and the six-guard comparison (same_six), so a pattern that reads differently fails. They cover the points where `[[ =~ ]]`
@@ -921,8 +809,15 @@ nogrep 'git add -A && git commit -m "feat: x" && git push origin main'; nogrep '
 nogrep 'git -c core.hooksPath=x commit -m y'; nogrep 'git worktree remove .claude/worktrees/a'; nogrep 'git checkout -- .'; nogrep 'git clean -n'
 nogrep 'gh pr view 1 --json title'; nogrep 'gh api --paginate x'; nogrep 'gh run view 1 --log'
 # 6. The guards are written for case-sensitive matching. A hook shell that starts with nocasematch on (an exported BASHOPTS on bash 4.1
-# and later; `bash -O` on every version, which is what these checks use) must still answer as the six guards do, which start with it off.
-nocase_start() { GUARDS_O=nocasematch; same_six "$PATH" "$(payload "$1")"; GUARDS_O=; }
+# and later; `bash -O` on every version, which is what these checks use) must still answer byte-for-byte the same as default bash.
+nocase_start() {
+  checks=$((checks + 1))
+  local p want got
+  p=$(payload "$1")
+  want=$("$BASH" "$GUARDS" <<<"$p" 2>/dev/null)
+  got=$("$BASH" -O nocasematch "$GUARDS" <<<"$p" 2>/dev/null)
+  [ "$got" = "$want" ] || { echo "FAIL bash-guards.sh nocasematch: differed for: $1"; fail=$((fail + 1)); }
+}
 for c in 'gh PR view 1' 'gh pr view 1 --JSON' 'gh API --paginate x' 'gh pr view 1 --json x' 'git RESET --hard' 'git Restore .' 'git commit -N x' 'git push -F origin main' \
   'git push --FORCE origin main' 'git Clean -fd' 'git CHECKOUT -- .' 'git config core.hooksPath x' 'git status; git push -F origin main' 'ECHO $MY_TOKEN' 'ENV' 'CAT .env'; do
   nocase_start "$c"
@@ -1013,9 +908,16 @@ for f in *.sh ../status-line/*.sh; do
   [[ ${f##*/} == lib.sh ]] && hits=$(grep -vE '^[0-9]+:  jq\(\) \{ [c]ommand jq -b "\$@"; \}$' <<<"$hits")
   [[ -z $hits ]] || { echo "FAIL $f: calls jq without the wrapper of lib.sh: ${hits//$'\n'/ | }"; fail=$((fail + 1)); }
 done
-# settings.json: the one bash-guards.sh entry has timeout 10. The old guards had 5 on two of the six, and one process now does all six.
+# settings.json: bash-guards.sh has timeout 10; Anvil MCP servers are allowed, Anvil org tools are denied,
+# and no removed standalone guard script is registered.
 checks=$((checks + 1)); gt=$(jq -r '[.hooks.PreToolUse[].hooks[] | select(.command | contains("bash-guards.sh")) | .timeout] | join(",")' ../settings.json)
 [ "$gt" = 10 ] || { echo "FAIL settings.json: expected one bash-guards.sh entry with timeout 10, got [$gt]"; fail=$((fail + 1)); }
+checks=$((checks + 1)); ga=$(jq -r '[.permissions.allow[] | select(. == "mcp__anvil__*" or . == "mcp__anvil-emacs-eval__*")] | sort | join(",")' ../settings.json)
+[ "$ga" = 'mcp__anvil-emacs-eval__*,mcp__anvil__*' ] || { echo "FAIL settings.json: expected Anvil servers in permissions.allow, got [$ga]"; fail=$((fail + 1)); }
+checks=$((checks + 1)); gd=$(jq -r '[.permissions.deny[] | select(. == "mcp__anvil-emacs-eval__org-*" or . == "WebFetch")] | sort | join(",")' ../settings.json)
+[ "$gd" = 'WebFetch,mcp__anvil-emacs-eval__org-*' ] || { echo "FAIL settings.json: expected WebFetch and Anvil org deny rules, got [$gd]"; fail=$((fail + 1)); }
+checks=$((checks + 1)); gr=$(jq -r '[.. | strings | select(test("redirect-to-anvil|block-git-destructive|block-env-dump|block-secret-file-read|enforce-modern-cli|gh-json"))] | length' ../settings.json)
+[ "$gr" = 0 ] || { echo "FAIL settings.json: still references a removed standalone guard script ($gr hits)"; fail=$((fail + 1)); }
 
 # status-line/context-bar.sh turns the input into shell assignments with one jq call and runs eval on them. Its input
 # is not trusted to have the right types: a value must not become an extra shell word (the fake `pwn` command would
@@ -1061,9 +963,14 @@ bar_check 'native jq, CRLF' '40k/200k (20%)' '{"model":{"display_name":"Opus"},"
 checks=$((checks + 1)); [ "$(cat "$slh/tmp/claude-ctx/crlf1" 2>/dev/null)" = 20 ] || { echo "FAIL context-bar.sh: native jq, CRLF: the handoff file does not hold 20"; fail=$((fail + 1)); }
 
 # measure-latency.sh, one run for each event: this checks that the script still fits the hooks, not the times. The "before" is a copy
-# with no bash-guards.sh, so the six guards run. It keeps only its report. A bash with no EPOCHREALTIME (3.2) must say so.
+# with no bash-guards.sh and stub files for the six historical guard names, so the parallel old-guards path stays tested too.
+# A bash with no EPOCHREALTIME (3.2) must say so.
 mold=$fixtures/mold mtmp=$fixtures/mtmp
 mkdir "$mold" "$mtmp" && cp -R ../hooks ../status-line "$mold" && rm "$mold/hooks/bash-guards.sh"
+for g in block-git-destructive block-env-dump block-secret-file-read enforce-modern-cli gh-json redirect-to-anvil; do
+  printf '#!/bin/sh\njq -n 1 >/dev/null\necho '\''%s'\''\n' "$ALLOW" > "$mold/hooks/$g.sh"
+  chmod +x "$mold/hooks/$g.sh"
+done
 checks=$((checks + 1)); mout=$(TMPDIR=$mtmp "$BASH" ./measure-latency.sh "$mold" .. 1 2>"$fixtures/m.err"); mrc=$?
 if [[ -n ${EPOCHREALTIME:-} ]]; then
   mrows=$(grep -cE '^\| (Bash event|Status line|Lean hooks).*\| [0-9.]+ \| [0-9.]+ \|' <<<"$mout")

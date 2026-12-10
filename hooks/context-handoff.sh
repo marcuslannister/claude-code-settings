@@ -17,7 +17,7 @@ dir="${TMPDIR:-/tmp}/claude-ctx"
 fill_file="$dir/$session"
 [ -f "$fill_file" ] && [ ! -e "$fill_file.warned" ] || exit 0
 
-pct=$(cat "$fill_file")
+IFS= read -r pct < "$fill_file" || :
 [[ "$pct" =~ ^[0-9]+$ ]] && [ "$pct" -ge "$HANDOFF_PCT" ] || exit 0
 touch "$fill_file.warned"
 
