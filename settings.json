@@ -30,7 +30,9 @@
       "Bash(fd:*)",
       "Bash(rg:*)",
       "Bash(echo:*)",
-      "mcp__codegraph__*"
+      "mcp__codegraph__*",
+      "mcp__anvil__*",
+      "mcp__anvil-emacs-eval__*"
     ],
     "deny": [
       "Bash(rm -rf:*)",
@@ -45,7 +47,8 @@
       "Read(**/*secret*)",
       "Read(**/*.pem)",
       "Read(**/*.key)",
-      "WebFetch"
+      "WebFetch",
+      "mcp__anvil-emacs-eval__org-*"
     ],
     "ask": [
       "Bash(sudo:*)",
