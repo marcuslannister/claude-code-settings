@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `settings.json`: allow `mcp__anvil__*` and `mcp__anvil-emacs-eval__*` in `permissions.allow`, and deny `mcp__anvil-emacs-eval__org-*` in `permissions.deny` so Anvil routing needs no hook.
+- `hooks/`: remove `redirect-to-anvil` (`redirect_guard`, `anvil_available`), the six unused standalone Bash guard scripts, and `read_command`; `hooks/bash-guards.sh` is now the single source of truth and `hooks/test-hooks.sh` tests it directly.
+- `hooks/`: share `patch_skill_manual` in `lib.sh` across `ponytail-lean.sh` and `eli5-lean.sh`, replace `cat`/`head`/`dirname` with bash builtins in `block-skill-copy-edit.sh`, and replace `cat` with `read` in `context-handoff.sh`.
 - Add `docs/fastsh-windows-design.md`: a design (not built) to use the fastsh MCP server on Windows only, with Windows-only hooks in managed settings and a Node guard that applies the Bash `deny` and `ask` rules to fastsh commands.
 - `settings.json`: set `disableBundledSkills` to `true`, as mattpocock/skills#1567 recommends. The `implement` and `implement-spec` skills call `code-review` by its bare name, and Claude Code can send that call to its built-in `code-review` skill, not to the plugin skill. The cost: all bundled skills go away, such as `update-config`, `loop`, `schedule`, and `run`.
 - `settings.json`: lower the `claude-opus-5-5` effort level in `modelSettings` from `high` to `medium`.
