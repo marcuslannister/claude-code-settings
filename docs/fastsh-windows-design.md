@@ -34,8 +34,7 @@ fastsh (https://github.com/QwinkleTee/fastsh, v1.1.0) is an MCP server. It runs 
 | Fact | Source |
 |---|---|
 | Hooks from all settings files merge. Managed-settings hooks cannot be removed from other files. | Claude Code docs, "All settings" (hooks scope) |
-| `permissions.deny` and `ask` rules match only the built-in tools (`Bash(...)`, `Read(...)`, `WebFetch`). They do not see `mcp__fastsh__*` calls. | Claude Code permission rule syntax; verified on nuc8 `settings.json` |
-| `bash-guards.sh` has matcher `Bash`, so it does not see fastsh calls. | nuc8 `settings.json` |
+| `permissions.deny` and `ask` rules match only the built-in tools (`Bash(...)`, `Read(...)`, `WebFetch`). They do not see `mcp__fastsh__*` calls. (Note: `hooks/bash-guards.sh` was later removed in favor of static `permissions.deny` and `ask` rules in `settings.json`.) | Claude Code permission rule syntax; verified on nuc8 `settings.json` |
 | The fastsh `rm` deletes permanently (`fs::remove_dir_all`). | fastsh `src/shell.rs:5465` |
 | fastsh `hook claude-code` denies each Bash call, except `run_in_background`, commands with `# allow-shell`, and all calls when `FASTSH_DISABLE_HOOK` is set. | fastsh `src/install.rs` `evaluate_pre_tool_use_hook` |
 | `--root` takes one folder. It limits file changes and the working folder. | fastsh `src/main.rs`, `src/shell.rs` `resolve_root_dir` |

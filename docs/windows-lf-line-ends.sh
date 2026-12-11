@@ -36,8 +36,8 @@ changes=$(git status --porcelain --untracked-files=no)
 check "checkout still clean" "${changes:-ok}"
 bad=$(for f in "${live[@]}"; do bash -n "$f" 2>&1 || echo "$f"; done)
 check "bash -n on live files" "${bad:-ok}"
-out=$(printf '%s' '{"tool_name":"Bash","tool_input":{"command":"git push --force origin main"}}' | bash "$HOME/.claude/hooks/bash-guards.sh")
-case $out in *deny*) check "guard denies a force push" ok ;; *) check "guard denies a force push" "output: ${out:-none}" ;; esac
+out=$(printf '%s' '{"tool_name":"Edit","tool_input":{"file_path":"/tmp/plain.md"}}' | bash "$HOME/.claude/hooks/block-skill-copy-edit.sh")
+case $out in *allow*) check "block-skill-copy-edit hook runs" ok ;; *) check "block-skill-copy-edit hook runs" "output: ${out:-none}" ;; esac
 
 # Information, not a failure: a live file that is older or newer than the checkout differs in content, not only in line ends.
 differ=$(for d in hooks status-line; do diff -rq "$HOME/.claude/$d" "$repo/$d"; done | grep '\.sh differ')

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `hooks/`, `settings.json`: remove `bash-guards.sh` and `measure-latency.sh` for zero PreToolUse Bash hook overhead, add static destructive-Git and env-dump `permissions.deny` prefixes, and trim `hooks/lib.sh` from 358 to 79 lines.
+- `status-line/context-bar.sh`: replace `basename`, `cut`, `wc`, `tr`, and `awk` with pure Bash 3.2 builtins (programs per refresh: 13 -> 5; `nuc8` mean wall time: 538 ms -> 288 ms), and wire `test-rate-limits.sh` into `hooks/test-hooks.sh`.
+- Remove unused upstream fork plugins, settings templates, guidances, `ccstatusline-config.json`, retired ADR 0001, dead `Skill(...)` allow rules, and orphan `visual-explainer-marketplace`/`waza` entries; ignore `plugins/synced/`.
 - `hooks/test-hooks.sh`, `.github/workflows/hooks.yml`: encode Bash payloads and match standard hook decisions in pure bash, run 7 isolated suites in parallel (bash 3.2 compatible, `HOOK_TEST_JOBS=1` for serial runs), and skip already-installed `jq`/`fd` in CI.
 - `settings.json`: allow `mcp__anvil__*` and `mcp__anvil-emacs-eval__*` in `permissions.allow`, and deny `mcp__anvil-emacs-eval__org-*` in `permissions.deny` so Anvil routing needs no hook.
 - `hooks/`: remove `redirect-to-anvil` (`redirect_guard`, `anvil_available`), the six unused standalone Bash guard scripts, and `read_command`; `hooks/bash-guards.sh` is now the single source of truth and `hooks/test-hooks.sh` tests it directly.

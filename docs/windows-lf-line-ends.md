@@ -18,7 +18,7 @@ The script changes only line ends:
 - It stops before any change if the checkout has tracked changes or no `*.sh text eol=lf` line.
 - It converts the checkout's `.sh` files with `tr`, not with a forced `git checkout-index`, and runs `git add` on them so that Git records their new size. The blobs stay the same, so nothing is staged.
 - It backs up `~/.claude/hooks` and `~/.claude/status-line` to `/tmp/claude-hooks-backup`, then converts their `.sh` files.
-- It checks four things: no CR is left, the checkout is clean, `bash -n` passes on each live file, and `bash-guards.sh` denies a force push. On a failure, it prints the restore command.
+- It checks four things: no CR is left, the checkout is clean, `bash -n` passes on each live file, and `block-skill-copy-edit.sh` answers `allow` on a plain path. On a failure, it prints the restore command.
 
 The `INFO` line lists live `.sh` files whose content differs from the checkout. That is not a failure: the live copy is older or newer than the checkout. Updating it is the user's decision.
 

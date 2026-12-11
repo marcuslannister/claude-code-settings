@@ -1,12 +1,13 @@
 ---
-summary: 'Hook latency on Windows: what the bash-guards and Scoop change saved, per event, with process counts, plus how to measure again.'
+summary: 'Historical Windows hook latency measurements: Scoop direct jq.exe, lean hooks, and status-line process reductions (bash-guards.sh and measure-latency.sh were later retired in favor of static permissions).'
 read_when:
-  - changing a PreToolUse Bash guard, `hooks/bash-guards.sh`, or the Scoop `PATH` code in `hooks/lib.sh`
+  - changing the Scoop `PATH` or `jq -b` code in `hooks/lib.sh`
   - a hook or the status line feels slow on Windows
-  - measuring hook latency again
 ---
 
-# Windows hook latency: measurements
+# Windows hook latency: historical measurements
+
+> Historical note: `hooks/bash-guards.sh` and `hooks/measure-latency.sh` were later removed so Bash calls run with zero PreToolUse hook overhead; the Scoop `jq -b` direct-path optimization in `hooks/lib.sh`, the `SessionStart` lean-hook fast path, and the `status-line/context-bar.sh` process reductions remain active.
 
 On Windows every external program (a Git Bash process start) costs far more than on macOS. This change cuts the number of programs that each hook event starts. The numbers below show the effect.
 

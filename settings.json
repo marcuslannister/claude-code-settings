@@ -17,14 +17,6 @@
   },
   "permissions": {
     "allow": [
-      "Skill(codex-skill)",
-      "Skill(claude-code-settings:codex-skill)",
-      "Skill(nanobanana-skill)",
-      "Skill(claude-code-settings:nanobanana-skill)",
-      "Skill(youtube-transcribe-skill)",
-      "Skill(claude-code-settings:youtube-transcribe-skill)",
-      "Skill(autonomous-skill)",
-      "Skill(claude-code-settings:autonomous-skill)",
       "Bash(codex:*)",
       "Bash(eza:*)",
       "Bash(fd:*)",
@@ -37,6 +29,24 @@
     "deny": [
       "Bash(rm -rf:*)",
       "Bash(rm -fr:*)",
+      "Bash(git restore:*)",
+      "Bash(git checkout --:*)",
+      "Bash(git checkout -f:*)",
+      "Bash(git checkout --force:*)",
+      "Bash(git commit --amend:*)",
+      "Bash(git commit --no-verify:*)",
+      "Bash(git commit -n:*)",
+      "Bash(git -c core.hooksPath:*)",
+      "Bash(git -c core.hookspath:*)",
+      "Bash(git push --force-with-lease:*)",
+      "Bash(git filter-branch:*)",
+      "Bash(git filter-repo:*)",
+      "Bash(env)",
+      "Bash(printenv)",
+      "Bash(export -p)",
+      "Bash(declare -x)",
+      "Bash(docker compose config)",
+      "Bash(docker compose config:*)",
       "Read(.env)",
       "Read(.env.*)",
       "Read(**/.env)",
@@ -83,16 +93,6 @@
           {
             "type": "command",
             "command": "\"$HOME/.claude/hooks/block-skill-copy-edit.sh\""
-          }
-        ]
-      },
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"$HOME/.claude/hooks/bash-guards.sh\"",
-            "timeout": 10
           }
         ]
       }
@@ -175,18 +175,6 @@
       "source": {
         "source": "github",
         "repo": "mattpocock/skills"
-      }
-    },
-    "visual-explainer-marketplace": {
-      "source": {
-        "source": "github",
-        "repo": "nicobailon/visual-explainer"
-      }
-    },
-    "waza": {
-      "source": {
-        "source": "github",
-        "repo": "tw93/Waza"
       }
     },
     "ponytail": {
