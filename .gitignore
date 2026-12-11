@@ -215,6 +215,7 @@ settings.json.*[0-9]a
 .ponytail-active
 plugins/plugin-directory-cache-v2.json
 plugins/store/
+plugins/synced/
 ponytail-modes/
 .ponytail-band
 state/

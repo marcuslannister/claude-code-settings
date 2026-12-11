@@ -1,32 +1,20 @@
-# Claude Code Settings/Skills for Vibe Coding
+# Claude Code Settings
 
-A curated collection of Claude Code settings.
+Personal `~/.claude` configuration for Claude Code on macOS, Linux, and Windows (Git Bash).
 
-> For OpenAI Codex settings, configurations and custom prompts, please refer [marcuslannister/codex-settings](https://github.com/marcuslannister/codex-settings).
+## Layout
 
-## Setup
+- [settings.json](settings.json): permissions (`allow`, `deny`, `ask`), hook registrations, plugins, and model effort settings.
+- [hooks/](hooks/): hook scripts, `lib.sh` shared helpers, and `test-hooks.sh` self-checks.
+- [status-line/context-bar.sh](status-line/context-bar.sh): two-line terminal status bar (model, effort, directory, Git diff, context fill, prompt cache, and Metrix rate-limit export).
+- `CLAUDE.md` and `agent-rules`: symlinks to the shared instruction and rule files in `../agent-scripts/global/`.
 
-**Note:**
+## Verification
 
-- [~/.claude/settings.json](settings.json) is not configured via Claude Code Plugin, you'd need to configure it manually.
+```bash
+bash hooks/test-hooks.sh
+```
 
-## Settings
+## License
 
-[Sample Settings](settings/README.md) - pre-configured `settings.json` examples for various model providers: Vertex AI, Azure AI, Azure AI Foundry, GitHub Copilot, LiteLLM, DeepSeek, Qwen, SiliconFlow, MiniMax and OpenRouter.
-
-## Guidances
-
-- [Claude Code with GitHub Copilot as Model Provider](guidances/github-copilot.md).
-- [Claude Code with LLM Gateway (LiteLLM) as Model Provider](guidances/llm-gateway-litellm.md).
-
-## References
-
-- [Claude Code official document](https://docs.anthropic.com/en/docs/claude-code/overview) - must read official document.
-- [anthropics/skills](https://github.com/anthropics/skills) - official list of Claude Code skills that teach Claude how to complete specific tasks in a repeatable way
-- [anthropics/claude-plugins-official](https://github.com/anthropics/claude-plugins-official) - official list of Claude Code plugins managed by Anthropic
-- [hesreallyhim/awesome-claude-code](https://github.com/hesreallyhim/awesome-claude-code) - curated list of slash-commands, CLAUDE.md files, CLI tools, and other resources.
-- [wshobson/agents](https://github.com/wshobson/agents) - a comprehensive collection of specialized AI subagents for Claude Code.
-
-## LICENSE
-
-This project is released under MIT License - See [LICENSE](LICENSE) for details.
+MIT License — see [LICENSE](LICENSE).
