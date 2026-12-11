@@ -11,37 +11,70 @@ fail=0 checks=0
 # reads stdin in text mode and drops the CR of a CR LF, so a call that skips the wrapper turns a CR LF fixture into a plain LF (the lint below
 # fails for such a call). Every `jq` in this file is that wrapper.
 source ./lib.sh
+ALLOW='{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow"}}'
 payload() { printf '%s' "$1" | jq -Rsc '{tool_name:"Bash",tool_input:{command:.}}'; } # stdin, not --arg: MSYS rewrites a /usr/bin/... argument for a native jq.exe
+# Pure-bash JSON encoder for Bash payloads (sets REPLY; zero jq/subshell forks per check).
+# Inputs use ASCII plus \n \r \t \ "; the checks below pin both lib.sh's jq -b and exact parity with jq -Rsc.
+payload_str() {
+  local s=$1
+  s=${s//\\/\\\\}
+  s=${s//\"/\\\"}
+  s=${s//$'\n'/\\n}
+  s=${s//$'\r'/\\r}
+  s=${s//$'\t'/\\t}
+  REPLY='{"tool_name":"Bash","tool_input":{"command":"'"$s"'"}}'
+}
 # The encoder must keep a CR: one payload decodes to the bytes it was made from, so a CR LF fixture reaches the hook as CR LF (the text is built
 # outside `$(...)`: Git Bash would drop the CR when it parses the substitution).
 crlf_text=$'a\r\nb'
 checks=$((checks + 1)); crlf_back=$(payload "$crlf_text" | jq -r '.tool_input.command')
 [[ $crlf_back == "$crlf_text" ]] || { echo "FAIL payload(): a CR LF did not survive the round trip, got $(printf %s "$crlf_back" | od -An -c | tr -s ' ')"; fail=$((fail + 1)); }
+enc_sample=$'a"b\\c\td\r\ne'
+checks=$((checks + 1)); payload_str "$enc_sample"; enc_want=$(payload "$enc_sample")
+[[ $REPLY == "$enc_want" ]] || { echo "FAIL payload_str(): differed from jq -Rsc: got [$REPLY] want [$enc_want]"; fail=$((fail + 1)); }
 
-# Prints the hook's decision, or `none` when it stayed silent or emitted junk.
-verdict() { jq -r '.hookSpecificOutput.permissionDecision // "none"' 2>/dev/null <<<"$1" || echo none; }
+# Sets REPLY to the hook's permissionDecision, or `none` when silent or malformed.
+# Fast-paths the exact allow/deny/rewrite shapes emitted by lib.sh; falls back to jq for anything else.
+verdict_of() {
+  local o=$1
+  if [[ $o == "$ALLOW" ]]; then
+    REPLY=allow; return
+  fi
+  if [[ $o == '{'*'}' && $o != *$'\n{'* && $o == *'"hookEventName": "PreToolUse"'* ]]; then
+    if [[ $o == *'"permissionDecision": "deny"'* && $o == *'"permissionDecisionReason": "'* ]]; then
+      REPLY=deny; return
+    fi
+    if [[ $o == *'"permissionDecision": "allow"'* && $o == *'"updatedInput": {'* ]]; then
+      REPLY=allow; return
+    fi
+  fi
+  REPLY=$(jq -r '.hookSpecificOutput.permissionDecision // "none"' 2>/dev/null <<<"$o" || echo none)
+}
 
 check() { # check <label> <expected: allow|deny> <command>
   checks=$((checks + 1))
-  actual=$(verdict "$(payload "$3" | "$GUARDS" 2>/dev/null)")
-  if [ "$actual" != "$2" ]; then
-    echo "FAIL $1: expected $2, got $actual for: $3"
+  payload_str "$3"
+  verdict_of "$("$GUARDS" <<<"$REPLY" 2>/dev/null)"
+  if [ "$REPLY" != "$2" ]; then
+    echo "FAIL $1: expected $2, got $REPLY for: $3"
     fail=$((fail + 1))
   fi
 }
 
 decision() { # decision <expected: allow|deny> <command>
   checks=$((checks + 1))
-  actual=$(verdict "$(payload "$2" | PATH="$tools:$PATH" "$GUARDS" 2>/dev/null)")
-  if [ "$actual" != "$1" ]; then
-    echo "FAIL modern_guard: expected $1, got $actual for: $2"
+  payload_str "$2"
+  verdict_of "$(PATH="$tools:$PATH" "$GUARDS" <<<"$REPLY" 2>/dev/null)"
+  if [ "$REPLY" != "$1" ]; then
+    echo "FAIL modern_guard: expected $1, got $REPLY for: $2"
     fail=$((fail + 1))
   fi
 }
 
 rewrite() { # rewrite <expected-command> <command>
   checks=$((checks + 1))
-  out=$(payload "$2" | PATH="$tools:$PATH" "$GUARDS" 2>/dev/null)
+  payload_str "$2"
+  out=$(PATH="$tools:$PATH" "$GUARDS" <<<"$REPLY" 2>/dev/null)
   actual=$(jq -r '.hookSpecificOutput.updatedInput.command // empty' <<<"$out")
   if [ "$actual" != "$1" ]; then
     echo "FAIL modern_guard: expected rewrite $1, got $actual for: $2"
@@ -50,18 +83,18 @@ rewrite() { # rewrite <expected-command> <command>
 }
 
 # modern_guard rewrites or denies toward a modern tool only when `command -v`
-# finds it. $tools holds empty stand-ins for rg, fd, eza, and sd, so decision
-# and rewrite do not depend on the machine. $bare holds only jq and no modern
-# tool, so classic can test their absence.
+# finds it. $tools holds empty stand-ins for rg, fd, eza, sd, and GNU stat, so
+# decision and rewrite do not depend on the machine. $bare holds only jq.
 unset SCOOP # lib.sh reads it on Windows, and nuc8 has it set (D:\Scoop): the Scoop checks below set their own
 fixtures=$(mktemp -d "${TMPDIR:-/tmp}/hooks-fixtures.XXXXXX") || { echo "FAIL: cannot create the fixture folder"; exit 1; }
-trap 'rm -rf "$fixtures"' EXIT # later traps repeat this; an empty path above would write to /
-tools=$fixtures/tools bare=$fixtures/bare
-mkdir "$tools" "$bare" || { echo "FAIL: cannot create the fixture folders"; exit 1; }
+trap 'rm -rf "$fixtures"' EXIT
+tools=$fixtures/tools bare=$fixtures/bare bsd=$fixtures/bsd
+mkdir "$tools" "$bare" "$bsd" || { echo "FAIL: cannot create the fixture folders"; exit 1; }
 for t in rg fd eza sd; do printf '#!/bin/sh\n' > "$tools/$t"; chmod +x "$tools/$t"; done
+printf '#!/bin/sh\n[ "$1" = --version ]\n' > "$tools/stat"; chmod +x "$tools/stat"
+printf '#!/bin/sh\nexit 1\n' > "$bsd/stat"; chmod +x "$bsd/stat"
 for t in jq; do printf '#!/bin/sh\nexec "%s" "$@"\n' "$(type -P "$t")" > "$bare/$t"; chmod +x "$bare/$t"; done
 
-ALLOW='{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow"}}'
 # An event with no command string gets no decision from bash-guards.sh (exit 0, no output), so the normal permission
 # flow runs. HOME has no Scoop, so that on Windows the Scoop prepend of lib.sh cannot bring jq back in the no-jq test.
 mkdir "$fixtures/nojq" "$fixtures/nohome"
@@ -77,14 +110,27 @@ none_out() { # none_out <label> <PATH> <stdin text> [<OSTYPE>]
 
 classic() { # classic <command>: without the modern tools the hook allows it unchanged
   checks=$((checks + 1))
-  out=$(payload "$1" | PATH=$bare "$BASH" "$GUARDS" 2>/dev/null)
-  actual=$(jq -r '.hookSpecificOutput | .permissionDecision + (if .updatedInput then " rewritten" else "" end)' <<<"${out:-null}" 2>/dev/null)
-  if [ "$actual" != allow ]; then
+  payload_str "$1"
+  out=$(PATH=$bare "$BASH" "$GUARDS" <<<"$REPLY" 2>/dev/null)
+  if [ "$out" != "$ALLOW" ]; then
+    actual=$(jq -r '.hookSpecificOutput | .permissionDecision + (if .updatedInput then " rewritten" else "" end)' <<<"${out:-null}" 2>/dev/null)
     echo "FAIL modern_guard: expected allow unchanged without modern tools, got '$actual' for: $1"
     fail=$((fail + 1))
   fi
 }
 
+# `\` before CR LF: the answer follows the bash that runs the suite, and crlf_joins is read once from a fresh "$BASH"
+# (built outside `$(...)`: Git Bash would drop the CR when it parses the substitution).
+#   - Mac and Linux: not a join. bash and zsh keep the CR as an escaped character, and the next line is a command of its own.
+#   - Git Bash (msys and cygwin): a join. It drops every CR of the text it parses, so `git push \` CR LF `--force` is `git push --force`.
+crlf_cmd=$'printf \'<%s>\' x \\\r\nprintf next'
+crlf_out=$("$BASH" -c "$crlf_cmd" 2>&1)
+case $crlf_out in
+  '<x><printf><next>') crlf_joins=1 cr_a=allow cr_b=allow cr_c=deny ;;
+  *) crlf_joins=0 cr_a=deny cr_b=deny cr_c=allow ;;
+esac
+
+suite_git_env_secret() {
 # Only removing a harness worktree under .claude/worktrees/ without --force is exempt.
 check block-git-destructive.sh allow 'git worktree remove .claude/worktrees/agent-ab12'
 check block-git-destructive.sh allow 'git -C /tmp/repo worktree remove /tmp/repo/.claude/worktrees/agent-ab12/'
@@ -246,13 +292,13 @@ check block-env-dump.sh allow 'set -x'
 # A secret print inside shell control flow.
 check block-env-dump.sh deny 'if echo $GITHUB_TOKEN; then :; fi'
 check block-env-dump.sh deny 'echo "${GH_TOKEN}"'
+}
 
+suite_modern_gh_anvil() {
 # modern_guard owns exact `find`, `ls`, `sed -i`, and BSD `stat -f` rewrites.
 
 decision deny  'grep -r foo .'
-# `stat -f` is denied only where stat is GNU. The stand-in answers --version like GNU; $bsd holds one that fails it.
-printf '#!/bin/sh\n[ "$1" = --version ]\n' > "$tools/stat"; chmod +x "$tools/stat"
-bsd=$fixtures/bsd; mkdir "$bsd"; printf '#!/bin/sh\nexit 1\n' > "$bsd/stat"; chmod +x "$bsd/stat"
+# `stat -f` is denied only where stat is GNU ($tools/stat answers --version; $bsd/stat exits 1).
 # A simple `stat -f` command is rewritten to the BSD stat; any other form is denied.
 export HOOK_BSD_STAT=$bsd/stat
 # Git Bash turns the /tmp path into C:/... for the native jq.exe; real Windows has no BSD stat to rewrite to.
@@ -362,66 +408,9 @@ done
 check bash-guards.sh deny 'git worktree list'
 none_out 'Read call (.org)' "$PATH" '{"tool_name":"Read","tool_input":{"file_path":"./x.org"}}'
 none_out 'Read call (.md)' "$PATH" '{"tool_name":"Read","tool_input":{"file_path":"./x.md"}}'
-
-# A distributed skill copy carries a marker naming its source; edits go there.
-copy_root=$(mktemp -d "${TMPDIR:-/tmp}/skill-copy-test.XXXXXX")
-trap 'rm -rf "$copy_root" "$fixtures"' EXIT
-mkdir -p "$copy_root/copy/refs" "$copy_root/plain"
-printf '%s\nskill-matrix\n' "$copy_root/source" > "$copy_root/copy/.agent-scripts-copy"
-
-copy_decision() { # copy_decision <expected: allow|deny> <tool_name> <tool_input-json>
-  checks=$((checks + 1))
-  actual=$(verdict "$(printf '{"tool_name":"%s","tool_input":%s}' "$2" "$3" | ./block-skill-copy-edit.sh 2>/dev/null)")
-  if [ "$actual" != "$1" ]; then
-    echo "FAIL block-skill-copy-edit.sh: expected $1, got $actual for: $2 $3"
-    fail=$((fail + 1))
-  fi
 }
 
-copy_decision deny  Edit  "{\"file_path\":\"$copy_root/copy/SKILL.md\"}"
-copy_decision deny  Write "{\"file_path\":\"$copy_root/copy/refs/notes.md\"}"
-copy_decision deny  mcp__anvil-emacs-eval__file-replace-string "{\"path\":\"$copy_root/copy/SKILL.md\"}"
-# data-set-path: `file` is the file, `path` is a JSON key path.
-copy_decision deny  mcp__anvil-emacs-eval__data-set-path "{\"file\":\"$copy_root/copy/x.json\",\"path\":\"a.b\"}"
-copy_decision deny  mcp__anvil-emacs-eval__file-batch-across "{\"file-ops-json\":\"[{\\\"path\\\":\\\"$copy_root/plain/a.md\\\"},{\\\"path\\\":\\\"$copy_root/copy/SKILL.md\\\"}]\"}"
-# sexp rename/replace-call: `scope` is a file, a comma list, or a directory.
-copy_decision deny  mcp__anvil-emacs-eval__sexp-rename-symbol "{\"scope\":\"$copy_root/plain/a.el, $copy_root/copy/b.el\"}"
-copy_decision deny  mcp__anvil-emacs-eval__sexp-replace-call "{\"scope\":\"$copy_root/copy/refs\"}"
-copy_decision deny  mcp__anvil-emacs-eval__sexp-rename-symbol "{\"scope\":\"$copy_root\"}"
-copy_decision allow mcp__anvil-emacs-eval__sexp-rename-symbol "{\"scope\":\"$copy_root/plain\"}"
-copy_decision allow mcp__anvil-emacs-eval__sexp-rename-symbol "{\"scope\":\"project\"}"
-# A copy under a gitignored directory is still found.
-git -C "$copy_root" init -q && echo '/copy/' > "$copy_root/.gitignore"
-copy_decision deny  mcp__anvil-emacs-eval__sexp-rename-symbol "{\"scope\":\"$copy_root\"}"
-copy_decision allow Edit  "{\"file_path\":\"$copy_root/plain/SKILL.md\"}"
-copy_decision allow mcp__anvil-emacs-eval__data-set-path "{\"file\":\"$copy_root/plain/x.json\",\"path\":\"a.b\"}"
-# Git Bash: dirname of a drive root is the drive root, so a walk that waits for `/` or `.` never ends. The shim mimics that
-# (macOS dirname "C:" gives `.`) and gives up after 20 calls, so a regression fails here instead of hanging the suite.
-mkdir -p "$copy_root/shim"
-cat > "$copy_root/shim/dirname" <<'SHIM'
-#!/bin/bash
-n=$(( $(cat "$DIRNAME_COUNT" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$DIRNAME_COUNT"
-if (( n > 20 )); then echo /; exit 0; fi
-case $1 in
-  [A-Za-z]:*) printf '%s\n' "${1%[/\\]*}" ;;
-  *) PATH=${PATH#"${BASH_SOURCE[0]%/*}:"}; exec dirname "$@" ;;
-esac
-SHIM
-chmod +x "$copy_root/shim/dirname"
-for dp in 'C:/x/y.md' 'C:\x\y.md' 'C:/y.md'; do
-  checks=$((checks + 1))
-  echo 0 > "$copy_root/count"
-  json=$(printf %s "$dp" | jq -Rsc '{tool_name:"Edit",tool_input:{file_path:.}}')
-  actual=$(verdict "$(printf %s "$json" | DIRNAME_COUNT="$copy_root/count" PATH="$copy_root/shim:$PATH" ./block-skill-copy-edit.sh 2>/dev/null)")
-  calls=$(cat "$copy_root/count")
-  if [ "$actual" != allow ] || [ "$calls" -ne 0 ]; then
-    echo "FAIL block-skill-copy-edit.sh: drive path $dp gave $actual after $calls dirname calls (expected allow, 0 dirname calls)"
-    fail=$((fail + 1))
-  fi
-done
-reason=$(printf '{"tool_name":"Edit","tool_input":{"file_path":"%s"}}' "$copy_root/copy/refs/notes.md" | ./block-skill-copy-edit.sh | jq -r '.hookSpecificOutput.permissionDecisionReason')
-checks=$((checks + 1)); [[ $reason == *"$copy_root/source/refs/notes.md"* ]] || { echo "FAIL block-skill-copy-edit.sh: reason does not name the source file: $reason"; fail=$((fail + 1)); }
-
+suite_heredoc() {
 # A heredoc body is data: a line that starts with `set`, `env`, `git reset --hard`, or
 # `grep` is not a command. This holds for every way to write the opener, in every hook
 # that parses with read_command.
@@ -480,18 +469,6 @@ check block-git-destructive.sh deny $'git push \\\n --force origin main'
 check block-git-destructive.sh deny $'git reset \\\n --hard'
 check block-git-destructive.sh deny $'git commit -m x \\\n --amend'
 check block-git-destructive.sh deny $'git push \\\n  origin \\\n  --force main' # two continuations
-# `\` before CR LF: the answer follows the bash that runs the suite, and crlf_joins is read from a fresh "$BASH" (the text is built in a
-# variable, not inside `$(...)`: Git Bash would drop the CR when it parses the substitution).
-#   - Mac and Linux: not a join. bash and zsh keep the CR as an escaped character, and the next line is a command of its own. So the
-#     first line hides nothing, and a join would hide the second (`echo x` would take `git reset --hard`).
-#   - Git Bash (msys and cygwin): a join. It drops every CR of the text it parses, so `git push \` CR LF `--force` is `git push --force`,
-#     and a guard that did not join would miss the flag. scan_row below pins that strip_heredocs agrees with the bash on each platform.
-crlf_cmd=$'printf \'<%s>\' x \\\r\nprintf next'
-crlf_out=$("$BASH" -c "$crlf_cmd" 2>&1)
-case $crlf_out in
-  '<x><printf><next>') crlf_joins=1 cr_a=allow cr_b=allow cr_c=deny ;;
-  *) crlf_joins=0 cr_a=deny cr_b=deny cr_c=allow ;; # `git push CR` runs, then the command `--force`: nothing is forced
-esac
 check block-git-destructive.sh $cr_a $'echo x \\\r\ngit reset --hard'
 check block-git-destructive.sh $cr_b $'git status \\\r\n  \\\r\ngit reset --hard'
 check block-git-destructive.sh $cr_c $'git push \\\r\n  --force origin main'
@@ -584,6 +561,9 @@ check block-git-destructive.sh deny 'echo $(case x in x) git reset --hard;; esac
 # timeout of the hook. NORMALIZED is set here only when no subshell was between.
 checks=$((checks + 1)); [ "$( source ./lib.sh; read_command_text 'true; git status'; echo "${NORMALIZED:-}" )" = 'git status' ] \
   || { echo "FAIL lib.sh: the splitter runs the normalizer in a subshell"; fail=$((fail + 1)); }
+}
+
+suite_scan_and_edge() {
 # The scan against real bash. Each row is a harmless `printf` command that ends in `\` and a newline. A fresh `"$BASH"` (the bash that runs this
 # suite, so /bin/bash 3.2 compares with 3.2) runs it, and bash shows if the `\` and newline joined: `<x#tag><joined>` is a join, `anext` is not.
 # strip_heredocs must give back the command text itself: with the one `\` and newline taken out for a join (the first word of the row is `join`),
@@ -698,7 +678,7 @@ check block-secret-file-read.sh allow $'cat > /tmp/x.md <<\'EOF\'\nuse your pass
 check block-secret-file-read.sh deny $'ssh h <<\'EOF\'\ncat .env\nEOF'
 
 # context-handoff.sh: warns once in herdr when the status line fill reaches 36%.
-ctx_tmp=$(mktemp -d); mkdir "$ctx_tmp/claude-ctx"
+ctx_tmp=$fixtures/ctx; mkdir -p "$ctx_tmp/claude-ctx"
 handoff() { # handoff <expected: warn|none> <herdr-env> <fill or empty>
   checks=$((checks + 1))
   [ -n "$3" ] && echo "$3" > "$ctx_tmp/claude-ctx/s1"
@@ -710,7 +690,6 @@ handoff() { # handoff <expected: warn|none> <herdr-env> <fill or empty>
   fi
 }
 handoff none 1 35; handoff none 0 50; handoff warn 1 36; handoff none 1 80
-rm -rf "$ctx_tmp"
 
 # bash-guards.sh: direct guard answers, empty/segmentless commands, and guard precedence.
 check bash-guards.sh deny 'git reset --hard'; check bash-guards.sh deny 'env'; check bash-guards.sh deny 'cat docker-compose.yml'
@@ -740,7 +719,8 @@ none_out 'empty command, Read tool' "$PATH" '{"tool_name":"Read","tool_input":{"
 deny_has() { # deny_has <substring in reason> <command>
   checks=$((checks + 1))
   local out reason
-  out=$(payload "$2" | PATH="$tools:$PATH" "$GUARDS" 2>/dev/null)
+  payload_str "$2"
+  out=$(PATH="$tools:$PATH" "$GUARDS" <<<"$REPLY" 2>/dev/null)
   reason=$(jq -r 'select(.hookSpecificOutput.permissionDecision == "deny") | .hookSpecificOutput.permissionDecisionReason // ""' <<<"$out")
   [[ $reason == *"$1"* ]] || { echo "FAIL bash-guards.sh precedence: expected deny matching [$1], got [$out] for: $2"; fail=$((fail + 1)); }
 }
@@ -749,10 +729,11 @@ deny_has 'git reset --hard' 'gh pr view 1; git reset --hard'
 deny_has 'secret values' 'cat .env; grep x f'
 deny_has 'Use rg instead of grep' 'grep x f; gh pr view 1'
 deny_has '--json' 'git status; gh pr view 1'
+}
 
-# bash-guards.sh tests its patterns in the shell (arg, argi, rxi); the scripts run `grep -E`. Each check below runs the reference
-# script and the six-guard comparison (same_six), so a pattern that reads differently fails. They cover the points where `[[ =~ ]]`
-# and grep can differ. CI runs this file on macOS, Linux, and Git Bash, which have three different regcomp.
+suite_regex_and_nocase() {
+# bash-guards.sh tests its patterns in the shell (arg, argi, rxi). These cover the points where
+# `[[ =~ ]]` across macOS, Linux, and Git Bash regcomp can differ.
 # 1. `\b` is written out. A word character after the subcommand is no boundary; the end, a space, and `-` are.
 for c in 'git restore' 'git rebase' 'git clean' 'git filter-branch' 'git filter-repo' 'git worktree' 'git restore.' 'git reset--hard' \
   'git commit--amend' 'git commit-tree --amend' 'git clean-x' 'git checkout -f' 'git checkout --force' 'git checkout -f-x' \
@@ -801,8 +782,10 @@ gl=$fixtures/greplog; mkdir "$gl"
 printf '#!/bin/sh\necho x >> "%s/grep.log"\nexec "%s" "$@"\n' "$fixtures" "$(command -v grep)" > "$gl/grep"; chmod +x "$gl/grep"
 nogrep() { # nogrep <command>: bash-guards.sh answers it without starting grep. An empty log is no proof when the hook did not run.
   checks=$((checks + 1)); rm -f "$fixtures/grep.log"
-  ngo=$(PATH="$gl:$PATH" "$BASH" ./bash-guards.sh <<<"$(payload "$1")" 2>/dev/null); ngs=$?
-  case $ngs$(verdict "$ngo") in 0allow | 0deny) ;; *) echo "FAIL bash-guards.sh: status $ngs, or no allow or deny answer, so the grep log proves nothing, for: $1"; fail=$((fail + 1)); return ;; esac
+  payload_str "$1"
+  ngo=$(PATH="$gl:$PATH" "$BASH" ./bash-guards.sh <<<"$REPLY" 2>/dev/null); ngs=$?
+  verdict_of "$ngo"
+  case $ngs$REPLY in 0allow | 0deny) ;; *) echo "FAIL bash-guards.sh: status $ngs, or no allow or deny answer, so the grep log proves nothing, for: $1"; fail=$((fail + 1)); return ;; esac
   [ ! -s "$fixtures/grep.log" ] || { echo "FAIL bash-guards.sh: started grep for: $1"; fail=$((fail + 1)); }
 }
 nogrep 'git add -A && git commit -m "feat: x" && git push origin main'; nogrep 'git config core.hooksPath "x"'; nogrep 'git config --get core.hooksPath'
@@ -813,7 +796,7 @@ nogrep 'gh pr view 1 --json title'; nogrep 'gh api --paginate x'; nogrep 'gh run
 nocase_start() {
   checks=$((checks + 1))
   local p want got
-  p=$(payload "$1")
+  payload_str "$1"; p=$REPLY
   want=$("$BASH" "$GUARDS" <<<"$p" 2>/dev/null)
   got=$("$BASH" -O nocasematch "$GUARDS" <<<"$p" 2>/dev/null)
   [ "$got" = "$want" ] || { echo "FAIL bash-guards.sh nocasematch: differed for: $1"; fail=$((fail + 1)); }
@@ -822,6 +805,66 @@ for c in 'gh PR view 1' 'gh pr view 1 --JSON' 'gh API --paginate x' 'gh pr view 
   'git push --FORCE origin main' 'git Clean -fd' 'git CHECKOUT -- .' 'git config core.hooksPath x' 'git status; git push -F origin main' 'ECHO $MY_TOKEN' 'ENV' 'CAT .env'; do
   nocase_start "$c"
 done
+}
+
+suite_other_hooks_and_bar() {
+# A distributed skill copy carries a marker naming its source; edits go there.
+copy_root=$fixtures/copy
+mkdir -p "$copy_root/copy/refs" "$copy_root/plain"
+printf '%s\nskill-matrix\n' "$copy_root/source" > "$copy_root/copy/.agent-scripts-copy"
+
+copy_decision() { # copy_decision <expected: allow|deny> <tool_name> <tool_input-json>
+  checks=$((checks + 1))
+  verdict_of "$(printf '{"tool_name":"%s","tool_input":%s}' "$2" "$3" | ./block-skill-copy-edit.sh 2>/dev/null)"
+  if [ "$REPLY" != "$1" ]; then
+    echo "FAIL block-skill-copy-edit.sh: expected $1, got $REPLY for: $2 $3"
+    fail=$((fail + 1))
+  fi
+}
+
+copy_decision deny  Edit  "{\"file_path\":\"$copy_root/copy/SKILL.md\"}"
+copy_decision deny  Write "{\"file_path\":\"$copy_root/copy/refs/notes.md\"}"
+copy_decision deny  mcp__anvil-emacs-eval__file-replace-string "{\"path\":\"$copy_root/copy/SKILL.md\"}"
+# data-set-path: `file` is the file, `path` is a JSON key path.
+copy_decision deny  mcp__anvil-emacs-eval__data-set-path "{\"file\":\"$copy_root/copy/x.json\",\"path\":\"a.b\"}"
+copy_decision deny  mcp__anvil-emacs-eval__file-batch-across "{\"file-ops-json\":\"[{\\\"path\\\":\\\"$copy_root/plain/a.md\\\"},{\\\"path\\\":\\\"$copy_root/copy/SKILL.md\\\"}]\"}"
+# sexp rename/replace-call: `scope` is a file, a comma list, or a directory.
+copy_decision deny  mcp__anvil-emacs-eval__sexp-rename-symbol "{\"scope\":\"$copy_root/plain/a.el, $copy_root/copy/b.el\"}"
+copy_decision deny  mcp__anvil-emacs-eval__sexp-replace-call "{\"scope\":\"$copy_root/copy/refs\"}"
+copy_decision deny  mcp__anvil-emacs-eval__sexp-rename-symbol "{\"scope\":\"$copy_root\"}"
+copy_decision allow mcp__anvil-emacs-eval__sexp-rename-symbol "{\"scope\":\"$copy_root/plain\"}"
+copy_decision allow mcp__anvil-emacs-eval__sexp-rename-symbol "{\"scope\":\"project\"}"
+# A copy under a gitignored directory is still found.
+git -C "$copy_root" init -q && echo '/copy/' > "$copy_root/.gitignore"
+copy_decision deny  mcp__anvil-emacs-eval__sexp-rename-symbol "{\"scope\":\"$copy_root\"}"
+copy_decision allow Edit  "{\"file_path\":\"$copy_root/plain/SKILL.md\"}"
+copy_decision allow mcp__anvil-emacs-eval__data-set-path "{\"file\":\"$copy_root/plain/x.json\",\"path\":\"a.b\"}"
+# Git Bash: dirname of a drive root is the drive root, so a walk that waits for `/` or `.` never ends. The shim mimics that
+# (macOS dirname "C:" gives `.`) and gives up after 20 calls, so a regression fails here instead of hanging the suite.
+mkdir -p "$copy_root/shim"
+cat > "$copy_root/shim/dirname" <<'SHIM'
+#!/bin/bash
+n=$(( $(cat "$DIRNAME_COUNT" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$DIRNAME_COUNT"
+if (( n > 20 )); then echo /; exit 0; fi
+case $1 in
+  [A-Za-z]:*) printf '%s\n' "${1%[/\\]*}" ;;
+  *) PATH=${PATH#"${BASH_SOURCE[0]%/*}:"}; exec dirname "$@" ;;
+esac
+SHIM
+chmod +x "$copy_root/shim/dirname"
+for dp in 'C:/x/y.md' 'C:\x\y.md' 'C:/y.md'; do
+  checks=$((checks + 1))
+  echo 0 > "$copy_root/count"
+  json=$(printf %s "$dp" | jq -Rsc '{tool_name:"Edit",tool_input:{file_path:.}}')
+  verdict_of "$(printf %s "$json" | DIRNAME_COUNT="$copy_root/count" PATH="$copy_root/shim:$PATH" ./block-skill-copy-edit.sh 2>/dev/null)"
+  calls=$(cat "$copy_root/count")
+  if [ "$REPLY" != allow ] || [ "$calls" -ne 0 ]; then
+    echo "FAIL block-skill-copy-edit.sh: drive path $dp gave $REPLY after $calls dirname calls (expected allow, 0 dirname calls)"
+    fail=$((fail + 1))
+  fi
+done
+reason=$(printf '{"tool_name":"Edit","tool_input":{"file_path":"%s"}}' "$copy_root/copy/refs/notes.md" | ./block-skill-copy-edit.sh | jq -r '.hookSpecificOutput.permissionDecisionReason')
+checks=$((checks + 1)); [[ $reason == *"$copy_root/source/refs/notes.md"* ]] || { echo "FAIL block-skill-copy-edit.sh: reason does not name the source file: $reason"; fail=$((fail + 1)); }
 
 # lib.sh: frontmatter_already_manual is true only when the awk pass of the lean hooks would find nothing to do.
 fm=$fixtures/fm.md
@@ -961,22 +1004,19 @@ case $gi in *'/200k'*) ;; *) echo "FAIL context-bar.sh: unreadable input: expect
 # A native jq.exe writes CRLF unless -b: the transcript count must still be a number, and the handoff file is written.
 bar_check 'native jq, CRLF' '40k/200k (20%)' '{"model":{"display_name":"Opus"},"session_id":"crlf1","transcript_path":"'"$slh/tr.jsonl"'","context_window":{"context_window_size":200000}}' OSTYPE=msys PATH="$slh/crlf:$slh/bin:$PATH"
 checks=$((checks + 1)); [ "$(cat "$slh/tmp/claude-ctx/crlf1" 2>/dev/null)" = 20 ] || { echo "FAIL context-bar.sh: native jq, CRLF: the handoff file does not hold 20"; fail=$((fail + 1)); }
+}
 
+suite_measure_latency() {
 # measure-latency.sh, one run for each event: this checks that the script still fits the hooks, not the times. The "before" is a copy
 # with no bash-guards.sh and stub files for the six historical guard names, so the parallel old-guards path stays tested too.
 # A bash with no EPOCHREALTIME (3.2) must say so.
-mold=$fixtures/mold mtmp=$fixtures/mtmp
-mkdir "$mold" "$mtmp" && cp -R ../hooks ../status-line "$mold" && rm "$mold/hooks/bash-guards.sh"
+mold=$fixtures/mold mtmp=$fixtures/mtmp mtmp2=$fixtures/mtmp2
+mkdir "$mold" "$mtmp" "$mtmp2" && cp -R ../hooks ../status-line "$mold" && rm "$mold/hooks/bash-guards.sh"
 for g in block-git-destructive block-env-dump block-secret-file-read enforce-modern-cli gh-json redirect-to-anvil; do
   printf '#!/bin/sh\njq -n 1 >/dev/null\necho '\''%s'\''\n' "$ALLOW" > "$mold/hooks/$g.sh"
   chmod +x "$mold/hooks/$g.sh"
 done
-checks=$((checks + 1)); mout=$(TMPDIR=$mtmp "$BASH" ./measure-latency.sh "$mold" .. 1 2>"$fixtures/m.err"); mrc=$?
 if [[ -n ${EPOCHREALTIME:-} ]]; then
-  mrows=$(grep -cE '^\| (Bash event|Status line|Lean hooks).*\| [0-9.]+ \| [0-9.]+ \|' <<<"$mout")
-  mleft=("$mtmp"/*)
-  [[ $mrc == 0 && $mrows == 6 && $mout != *WRONG* && ${#mleft[@]} == 1 && $(cat "${mleft[0]}") == "$mout" ]] \
-    || { echo "FAIL measure-latency.sh: status $mrc, $mrows of 6 rows measured, in TMPDIR: ${mleft[*]}"; printf '%s\n' "$mout"; cat "$fixtures/m.err"; fail=$((fail + 1)); }
   # No time for a run that failed or did no work. This "before" has a guard that fails from its fourth run (the first timed run of the
   # first event), a status line with no Git or transcript fields, and lean hooks that patch nothing.
   mbad=$fixtures/mbad
@@ -984,15 +1024,54 @@ if [[ -n ${EPOCHREALTIME:-} ]]; then
   printf '#!/bin/sh\necho . >> "%s/n"\n[ "$(wc -l < "%s/n")" -lt 4 ] || exit 3\necho ok\n' "$mbad" "$mbad" > "$mbad/hooks/bash-guards.sh"
   printf '#!/bin/sh\necho ok\n' > "$mbad/status-line/context-bar.sh"
   printf '#!/bin/sh\n' > "$mbad/hooks/ponytail-lean.sh"; printf '#!/bin/sh\n' > "$mbad/hooks/eli5-lean.sh"
-  checks=$((checks + 1)); mout=$(TMPDIR=$mtmp "$BASH" ./measure-latency.sh "$mbad" .. 1 2>/dev/null)
+  # Run both measure-latency.sh invocations concurrently so neither becomes a serial tail on Windows.
+  TMPDIR=$mtmp "$BASH" ./measure-latency.sh "$mold" .. 1 >"$fixtures/m1.out" 2>"$fixtures/m.err" & mp1=$!
+  TMPDIR=$mtmp2 "$BASH" ./measure-latency.sh "$mbad" .. 1 >"$fixtures/m2.out" 2>/dev/null & mp2=$!
+  mrc=0; wait "$mp1" || mrc=$?
+  wait "$mp2" || true
+  mout=$(<"$fixtures/m1.out")
+  checks=$((checks + 1))
+  mrows=$(grep -cE '^\| (Bash event|Status line|Lean hooks).*\| [0-9.]+ \| [0-9.]+ \|' <<<"$mout")
+  mleft=("$mtmp"/*)
+  [[ $mrc == 0 && $mrows == 6 && $mout != *WRONG* && ${#mleft[@]} == 1 && $(cat "${mleft[0]}") == "$mout" ]] \
+    || { echo "FAIL measure-latency.sh: status $mrc, $mrows of 6 rows measured, in TMPDIR: ${mleft[*]}"; printf '%s\n' "$mout"; cat "$fixtures/m.err"; fail=$((fail + 1)); }
+  mout=$(<"$fixtures/m2.out")
+  checks=$((checks + 1))
   mfailed=$(grep -c '| not measured: a script of before failed: exit 3' <<<"$mout")
   minvalid=$(grep -c '| not valid: .* of before ' <<<"$mout")
   [[ $mfailed == 4 && $minvalid == 2 ]] \
     || { echo "FAIL measure-latency.sh: a broken before: $mfailed of 4 rows not measured, $minvalid of 2 rows not valid"; printf '%s\n' "$mout"; fail=$((fail + 1)); }
 else
+  checks=$((checks + 1)); mout=$(TMPDIR=$mtmp "$BASH" ./measure-latency.sh "$mold" .. 1 2>"$fixtures/m.err"); mrc=$?
   [[ $mrc != 0 ]] && grep -q EPOCHREALTIME "$fixtures/m.err" \
     || { echo "FAIL measure-latency.sh: expected the EPOCHREALTIME message, got status $mrc: $(cat "$fixtures/m.err")"; fail=$((fail + 1)); }
 fi
+}
+
+# Run the isolated suites in parallel (bash 3.2 compatible; set HOOK_TEST_JOBS=1 to run serially).
+run_suite() {
+  (
+    checks=0 fail=0
+    "$1" > "$fixtures/out.$1" 2>&1
+    printf '%s %s\n' "$checks" "$fail" > "$fixtures/res.$1"
+  )
+}
+SUITES=(suite_git_env_secret suite_modern_gh_anvil suite_heredoc suite_scan_and_edge suite_regex_and_nocase suite_other_hooks_and_bar suite_measure_latency)
+if [ "${HOOK_TEST_JOBS:-0}" = 1 ]; then
+  for s in "${SUITES[@]}"; do run_suite "$s"; done
+else
+  pids=()
+  for s in "${SUITES[@]}"; do run_suite "$s" & pids+=($!); done
+  for p in "${pids[@]}"; do wait "$p" || fail=$((fail + 1)); done
+fi
+for s in "${SUITES[@]}"; do
+  [ -s "$fixtures/out.$s" ] && cat "$fixtures/out.$s"
+  if IFS=' ' read -r sc sf < "$fixtures/res.$s" 2>/dev/null; then
+    checks=$((checks + sc)); fail=$((fail + sf))
+  else
+    echo "FAIL test-hooks.sh: suite $s did not finish"; fail=$((fail + 1))
+  fi
+done
 
 echo "$((checks - fail)) passed, $fail failed"
 exit $((fail > 0))

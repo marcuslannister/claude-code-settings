@@ -28,16 +28,32 @@ jobs:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
       # jq is what every hook needs; fd is what the block-skill-copy-edit tests run.
+      # Skip tools already preinstalled on the runner (jq is preinstalled on all three).
       - name: Install jq and fd
         run: |
           case "$RUNNER_OS" in
-            macOS) brew install jq fd ;;
-            Linux)
-              sudo apt-get update
-              sudo apt-get install -y jq fd-find
-              sudo ln -sf "$(command -v fdfind)" /usr/local/bin/fd
+            macOS)
+              pkgs=()
+              command -v jq >/dev/null 2>&1 || pkgs+=(jq)
+              command -v fd >/dev/null 2>&1 || pkgs+=(fd)
+              (( ${#pkgs[@]} == 0 )) || brew install "${pkgs[@]}"
               ;;
-            Windows) choco install jq fd --no-progress -y ;;
+            Linux)
+              pkgs=()
+              command -v jq >/dev/null 2>&1 || pkgs+=(jq)
+              command -v fd >/dev/null 2>&1 || command -v fdfind >/dev/null 2>&1 || pkgs+=(fd-find)
+              if (( ${#pkgs[@]} > 0 )); then
+                sudo apt-get update
+                sudo apt-get install -y "${pkgs[@]}"
+              fi
+              command -v fd >/dev/null 2>&1 || sudo ln -sf "$(command -v fdfind)" /usr/local/bin/fd
+              ;;
+            Windows)
+              pkgs=()
+              command -v jq >/dev/null 2>&1 || pkgs+=(jq)
+              command -v fd >/dev/null 2>&1 || pkgs+=(fd)
+              (( ${#pkgs[@]} == 0 )) || choco install "${pkgs[@]}" --no-progress -y
+              ;;
           esac
       - name: Show versions
         run: |
