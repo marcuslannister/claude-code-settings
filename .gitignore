@@ -204,7 +204,7 @@ daemon.status.json
 jobs/
 policy-limits.json
 remote-settings.json
-.credentials.json
+.credentials.json*
 daemon-auth-status.json
 daemon-auth-cooldown
 telemetry/
