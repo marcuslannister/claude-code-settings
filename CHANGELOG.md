@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `hooks/test-hooks.sh`, `.github/workflows/hooks.yml`: encode Bash payloads and match standard hook decisions in pure bash, run 7 isolated suites in parallel (bash 3.2 compatible, `HOOK_TEST_JOBS=1` for serial runs), and skip already-installed `jq`/`fd` in CI.
 - `settings.json`: allow `mcp__anvil__*` and `mcp__anvil-emacs-eval__*` in `permissions.allow`, and deny `mcp__anvil-emacs-eval__org-*` in `permissions.deny` so Anvil routing needs no hook.
 - `hooks/`: remove `redirect-to-anvil` (`redirect_guard`, `anvil_available`), the six unused standalone Bash guard scripts, and `read_command`; `hooks/bash-guards.sh` is now the single source of truth and `hooks/test-hooks.sh` tests it directly.
 - `hooks/`: share `patch_skill_manual` in `lib.sh` across `ponytail-lean.sh` and `eli5-lean.sh`, replace `cat`/`head`/`dirname` with bash builtins in `block-skill-copy-edit.sh`, and replace `cat` with `read` in `context-handoff.sh`.
