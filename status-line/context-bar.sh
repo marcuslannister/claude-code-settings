@@ -115,7 +115,9 @@ fields=$(jq -r '
           @sh "cache_cause=\(g(.last_miss_cause.causes // [] | if type == "array" then map(tostring) | join(", ") else "" end) | str)")
 ' <<<"$input")
 eval "$fields"
-dir=$(basename "$cwd" 2>/dev/null || echo "?")
+p=${cwd//\\//}
+while [[ $p != / && $p == */ ]]; do p=${p%?}; done
+if [[ -z $p ]]; then dir=""; else dir=${p##*/}; dir=${dir:-/}; fi
 
 # Get git branch, uncommitted line changes (+added,-deleted), and untracked count
 branch=""
@@ -123,22 +125,31 @@ diff_stat=""
 if [[ -n "$cwd" && -d "$cwd" ]]; then
     branch=$(git -C "$cwd" branch --show-current 2>/dev/null)
     if [[ -n "$branch" ]]; then
-        # Sum line changes across tracked files (binary files count as 0)
-        counts=$(git -C "$cwd" --no-optional-locks diff --numstat HEAD 2>/dev/null |
-            awk '{ added += $1; deleted += $2 } END { print added + 0, deleted + 0 }')
-        added=$(echo "$counts" | cut -d' ' -f1)
-        deleted=$(echo "$counts" | cut -d' ' -f2)
+        # Sum line changes across tracked files in pure bash (binary files have `-` and count as 0)
+        added=0 deleted=0
+        numstat=$(git -C "$cwd" --no-optional-locks diff --numstat HEAD 2>/dev/null)
+        if [[ -n "$numstat" ]]; then
+            while IFS=$'\t' read -r a d _; do
+                [[ $a =~ ^[0-9]+$ ]] && added=$((added + a))
+                [[ $d =~ ^[0-9]+$ ]] && deleted=$((deleted + d))
+            done <<<"$numstat"
+        fi
 
         # `git diff` never reports untracked paths, so count them separately -
         # otherwise a tree whose only work is new files looks clean
-        untracked=$(git -C "$cwd" --no-optional-locks ls-files --others --exclude-standard 2>/dev/null |
-            wc -l | tr -d ' ')
+        untracked=0
+        others=$(git -C "$cwd" --no-optional-locks ls-files --others --exclude-standard 2>/dev/null)
+        if [[ -n "$others" ]]; then
+            while IFS= read -r _; do
+                untracked=$((untracked + 1))
+            done <<<"$others"
+        fi
 
         parts=""
-        if [[ "${added:-0}" -gt 0 || "${deleted:-0}" -gt 0 ]]; then
+        if (( added > 0 || deleted > 0 )); then
             parts="${C_ADDED}+${added}${C_SEP},${C_DELETED}-${deleted}"
         fi
-        if [[ "${untracked:-0}" -gt 0 ]]; then
+        if (( untracked > 0 )); then
             [[ -n "$parts" ]] && { parts+="${C_SEP},"; }
             parts+="${C_UNTRACKED}?${untracked}"
         fi
@@ -148,25 +159,26 @@ if [[ -n "$cwd" && -d "$cwd" ]]; then
     fi
 fi
 
-# Format a token count as 0 / 50k / 1.0M (same rounding as ccstatusline)
+# Sets REPLY to a token count formatted as 0 / 50k / 1.0M (zero awk or subshell forks)
 format_tokens() {
-    local n=$1
-    if [[ $n -ge 999950 ]]; then
-        awk -v n="$n" 'BEGIN { printf "%.1fM", n / 1000000 }'
-    elif [[ $n -ge 1000 ]]; then
-        awk -v n="$n" 'BEGIN { printf "%.0fk", n / 1000 }'
+    local n=$1 m
+    if (( n >= 999950 )); then
+        m=$(( (n + 50000) / 100000 ))
+        REPLY="$((m / 10)).$((m % 10))M"
+    elif (( n >= 1000 )); then
+        REPLY="$(( (n + 500) / 1000 ))k"
     else
-        printf '%d' "$n"
+        REPLY=$n
     fi
 }
 
-# Draw a bar of BAR_WIDTH segments for a percentage
+# Sets REPLY to a bar of BAR_WIDTH segments for a percentage
 BAR_WIDTH=10
 build_bar() {
     local pct=$1 filled i bar="" fill="$C_BAR_FILL"
     [[ -n "$C_BAR_WARN" && $pct -ge $BAR_WARN_PCT ]] && fill="$C_BAR_WARN"
     [[ -n "$C_BAR_ERR" && $pct -ge $BAR_ERR_PCT ]] && fill="$C_BAR_ERR"
-    [[ -n "$2" ]] && fill="$2"  # optional fill color from the caller
+    [[ -n "${2:-}" ]] && fill="$2"  # optional fill color from the caller
     filled=$(((pct * BAR_WIDTH + 50) / 100))
     for ((i=0; i<BAR_WIDTH; i++)); do
         if [[ $i -lt $filled ]]; then
@@ -175,13 +187,13 @@ build_bar() {
             bar+="${C_BAR_EMPTY}░"
         fi
     done
-    printf '%s' "$bar"
+    REPLY=$bar
 }
 
 # Get context window size from JSON (accurate), but calculate tokens from transcript
 # (more accurate than total_input_tokens which excludes system prompt/tools/memory)
 # See: github.com/anthropics/claude-code/issues/13652
-max_display=$(format_tokens "$max_context")
+format_tokens "$max_context"; max_display=$REPLY
 
 # Calculate context bar from transcript
 if [[ -n "$transcript_path" && -f "$transcript_path" ]]; then
@@ -257,8 +269,8 @@ if [[ -n "$rl" && -n "$session_id" ]]; then
     fi
 fi
 } 2>/dev/null
-used_display=$(format_tokens "$used")
-ctx="${C_SEP}[$(build_bar "$pct")${C_SEP}]${C_VALUE} ${used_display}/${max_display} (${pct_prefix}${pct}%)"
+format_tokens "$used"; used_display=$REPLY
+build_bar "$pct"; ctx="${C_SEP}[${REPLY}${C_SEP}]${C_VALUE} ${used_display}/${max_display} (${pct_prefix}${pct}%)"
 
 # Prompt cache: time left before the cached prefix goes cold. prompt_cache is
 # absent until the first API response; missing fields (older versions) are skipped
@@ -274,15 +286,20 @@ if [[ -n "$cache_warm" ]]; then
             [[ $cache_pct -gt 100 ]] && cache_pct=100
             cache_fill="$C_BAR_FILL"
             [[ $((cache_left * 5)) -lt $cache_total ]] && cache_fill="${C_BAR_WARN:-$C_BAR_FILL}"  # under 20% left
-            cache="${C_SEP}[$(build_bar "$cache_pct" "$cache_fill")${C_SEP}]${C_VALUE} ${cache_left_display}/${cache_ttl} (${cache_pct}%)"
+            build_bar "$cache_pct" "$cache_fill"
+            cache="${C_SEP}[${REPLY}${C_SEP}]${C_VALUE} ${cache_left_display}/${cache_ttl} (${cache_pct}%)"
         else
             cache="${C_VALUE}${cache_left_display} left"
         fi
         [[ -n "$cache_hit" ]] && cache+=" · hit ${cache_hit}%"
         [[ -n "$cache_misses" ]] && cache+=" · misses ${cache_misses}"
     else
-        cache="${C_SEP}[$(build_bar 0)${C_SEP}]${C_BAR_ERR:-$C_VALUE} cold${C_VALUE}"
-        [[ -n "$cache_recache" ]] && cache+=" · next message re-caches $(format_tokens "$cache_recache") tokens"
+        build_bar 0
+        cache="${C_SEP}[${REPLY}${C_SEP}]${C_BAR_ERR:-$C_VALUE} cold${C_VALUE}"
+        if [[ -n "$cache_recache" ]]; then
+            format_tokens "$cache_recache"
+            cache+=" · next message re-caches ${REPLY} tokens"
+        fi
         [[ -n "$cache_cause" ]] && cache+=" · miss: ${cache_cause}"
     fi
 fi
