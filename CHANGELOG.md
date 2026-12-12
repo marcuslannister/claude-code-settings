@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add `keybindings.json`: bind `ctrl+enter` to `chat:sendNow`, which sends queued messages at once (the default is `ctrl+x ctrl+s`). The key works only in a terminal with the Kitty keyboard protocol; elsewhere it is the same as `enter` and does nothing.
 - `hooks/`, `settings.json`: remove `bash-guards.sh` and `measure-latency.sh` for zero PreToolUse Bash hook overhead, add static destructive-Git and env-dump `permissions.deny` prefixes, and trim `hooks/lib.sh` from 358 to 79 lines.
 - `status-line/context-bar.sh`: replace `basename`, `cut`, `wc`, `tr`, and `awk` with pure Bash 3.2 builtins (programs per refresh: 13 -> 5; `nuc8` mean wall time: 538 ms -> 288 ms), and wire `test-rate-limits.sh` into `hooks/test-hooks.sh`.
 - Remove unused upstream fork plugins, settings templates, guidances, `ccstatusline-config.json`, retired ADR 0001, dead `Skill(...)` allow rules, and orphan `visual-explainer-marketplace`/`waza` entries; ignore `plugins/synced/`.
