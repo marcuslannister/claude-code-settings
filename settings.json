@@ -45,13 +45,10 @@
       "Bash(printenv)",
       "Bash(export -p)",
       "Bash(declare -x)",
-      "Bash(docker compose config)",
-      "Bash(docker compose config:*)",
       "Read(.env)",
       "Read(.env.*)",
       "Read(**/.env)",
       "Read(**/.env.*)",
-      "Read(~/.ssh/**)",
       "Read(~/.aws/**)",
       "Read(**/*credential*)",
       "Read(**/*secret*)",
@@ -85,6 +82,7 @@
     "code-review": "user-invocable-only",
     "claude-api": "user-invocable-only"
   },
+  "disableBundledSkills": true,
   "hooks": {
     "PreToolUse": [
       {
@@ -197,7 +195,6 @@
     }
   },
   "alwaysThinkingEnabled": true,
-  "disableBundledSkills": true,
   "effortLevel": "high",
   "modelSettings": {
     "claude-opus-5-5": {

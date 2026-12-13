@@ -91,7 +91,7 @@ Claude Code on nuc8
 | Decision | Rule | Copies |
 |---|---|---|
 | deny | `rm` as a command, with any flags (option B) | user decision; `Bash(rm -rf:*)`, `Bash(rm -fr:*)` |
-| deny | a path that matches `.env`, `.env.*`, `~/.ssh/`, `~/.aws/`, `*credential*`, `*secret*`, `*.pem`, `*.key` | the `Read(...)` deny rules |
+| deny | a path that matches `.env`, `.env.*`, `~/.aws/`, `*credential*`, `*secret*`, `*.pem`, `*.key` | the `Read(...)` deny rules |
 | deny | `fetch` or `websearch` as a command | `WebFetch` deny |
 | ask | `sudo`, `chmod 777`, `git push --force` or `-f`, `git reset --hard`, `git clean -fd`, `npm publish`, `eval` | the `permissions.ask` rules |
 | allow | everything else | — |
