@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `.gitignore`: ignore `rm-guard/`. Claude Code 2.1.347 writes its `rm` stand-in there, because `~/.claude` links to this repo. The script holds absolute home paths, so the privacy check would block a commit of it, and each refresh reported the folder as dirty.
+
 - Make `/android-widget-builder`, `/iphone-widget-builder`, `/import-memory`, and `/morning` manual-only. Claude `/context` estimates 5.1k skill tokens, down from 6k. The rounded total stays at 16k.
 
 - `settings.json`: run the `codegraph prompt-hook` hook through `zsh` when `codegraph` is not in `PATH`, so it also works in apps that start Claude Code with a short `PATH`. Other sessions run it directly, as before.

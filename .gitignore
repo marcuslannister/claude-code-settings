@@ -219,3 +219,6 @@ plugins/synced/
 ponytail-modes/
 .ponytail-band
 state/
+
+# Claude Code 2.1.347 writes an rm stand-in here; its script holds absolute home paths
+rm-guard/
