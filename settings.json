@@ -70,6 +70,10 @@
     "defaultMode": "auto"
   },
   "skillOverrides": {
+    "android-widget-builder": "user-invocable-only",
+    "iphone-widget-builder": "user-invocable-only",
+    "import-memory": "user-invocable-only",
+    "morning": "user-invocable-only",
     "herdr": "user-invocable-only",
     "metrix-bar": "user-invocable-only",
     "dataviz": "user-invocable-only",

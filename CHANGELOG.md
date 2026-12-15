@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Make `/android-widget-builder`, `/iphone-widget-builder`, `/import-memory`, and `/morning` manual-only. Claude `/context` estimates 5.1k skill tokens, down from 6k. The rounded total stays at 16k.
+
 - `settings.json`: run the `codegraph prompt-hook` hook through `zsh` when `codegraph` is not in `PATH`, so it also works in apps that start Claude Code with a short `PATH`. Other sessions run it directly, as before.
 - `settings.json`: remove `Bash(docker compose config)`, `Bash(docker compose config:*)`, and `Read(~/.ssh/**)` from `permissions.deny`.
 - Add `keybindings.json`: bind `ctrl+enter` to `chat:sendNow`, which sends queued messages at once (the default is `ctrl+x ctrl+s`). The key works only in a terminal with the Kitty keyboard protocol; elsewhere it is the same as `enter` and does nothing.
