@@ -6,7 +6,6 @@ fail=0 checks=0
 # The jq of the hooks, from the one place: on Windows lib.sh makes `jq` a wrapper that adds -b and puts the direct Scoop jq first.
 # A native jq.exe reads stdin in text mode and drops the CR of a CR LF, so a call that skips the wrapper turns a CR LF fixture into a plain LF.
 source ./lib.sh
-ALLOW='{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow"}}'
 payload() { printf '%s' "$1" | jq -Rsc '{tool_name:"Bash",tool_input:{command:.}}'; }
 
 # Round-trip check: lib.sh's jq -b must preserve CR bytes through encode and decode.
@@ -14,18 +13,16 @@ crlf_text=$'a\r\nb'
 checks=$((checks + 1)); crlf_back=$(payload "$crlf_text" | jq -r '.tool_input.command')
 [[ $crlf_back == "$crlf_text" ]] || { echo "FAIL lib.sh jq -b: a CR LF did not survive the round trip"; fail=$((fail + 1)); }
 
-# Sets REPLY to the hook's permissionDecision, or `none` when silent or malformed.
+# Sets REPLY to the hook's permissionDecision, `none` when silent, or `malformed`.
 verdict_of() {
   local o=$1
-  if [[ $o == "$ALLOW" ]]; then
-    REPLY=allow; return
-  fi
+  [[ -n $o ]] || { REPLY=none; return; }
   if [[ $o == '{'*'}' && $o != *$'\n{'* && $o == *'"hookEventName": "PreToolUse"'* ]]; then
     if [[ $o == *'"permissionDecision": "deny"'* && $o == *'"permissionDecisionReason": "'* ]]; then
       REPLY=deny; return
     fi
   fi
-  REPLY=$(jq -r '.hookSpecificOutput.permissionDecision // "none"' 2>/dev/null <<<"$o" || echo none)
+  REPLY=$(jq -r '.hookSpecificOutput.permissionDecision // "malformed"' 2>/dev/null <<<"$o" || echo malformed)
 }
 
 unset SCOOP # lib.sh reads it on Windows; the Scoop checks below set their own
@@ -43,9 +40,10 @@ copy_root=$fixtures/copy
 mkdir -p "$copy_root/copy/refs" "$copy_root/plain"
 printf '%s\nskill-matrix\n' "$copy_root/source" > "$copy_root/copy/.agent-scripts-copy"
 
-copy_decision() { # copy_decision <expected: allow|deny> <tool_name> <tool_input-json>
+copy_decision() { # copy_decision <expected: none|deny> <tool_name> <tool_input-json>
   checks=$((checks + 1))
-  verdict_of "$(printf '{"tool_name":"%s","tool_input":%s}' "$2" "$3" | ./block-skill-copy-edit.sh 2>/dev/null)"
+  local o; o=$(printf '{"tool_name":"%s","tool_input":%s}' "$2" "$3" | ./block-skill-copy-edit.sh 2>/dev/null) || o=crashed
+  verdict_of "$o"
   if [ "$REPLY" != "$1" ]; then
     echo "FAIL block-skill-copy-edit.sh: expected $1, got $REPLY for: $2 $3"
     fail=$((fail + 1))
@@ -60,12 +58,12 @@ copy_decision deny  mcp__anvil-emacs-eval__file-batch-across "{\"file-ops-json\"
 copy_decision deny  mcp__anvil-emacs-eval__sexp-rename-symbol "{\"scope\":\"$copy_root/plain/a.el, $copy_root/copy/b.el\"}"
 copy_decision deny  mcp__anvil-emacs-eval__sexp-replace-call "{\"scope\":\"$copy_root/copy/refs\"}"
 copy_decision deny  mcp__anvil-emacs-eval__sexp-rename-symbol "{\"scope\":\"$copy_root\"}"
-copy_decision allow mcp__anvil-emacs-eval__sexp-rename-symbol "{\"scope\":\"$copy_root/plain\"}"
-copy_decision allow mcp__anvil-emacs-eval__sexp-rename-symbol "{\"scope\":\"project\"}"
+copy_decision none  mcp__anvil-emacs-eval__sexp-rename-symbol "{\"scope\":\"$copy_root/plain\"}"
+copy_decision none  mcp__anvil-emacs-eval__sexp-rename-symbol "{\"scope\":\"project\"}"
 git -C "$copy_root" init -q && echo '/copy/' > "$copy_root/.gitignore"
 copy_decision deny  mcp__anvil-emacs-eval__sexp-rename-symbol "{\"scope\":\"$copy_root\"}"
-copy_decision allow Edit  "{\"file_path\":\"$copy_root/plain/SKILL.md\"}"
-copy_decision allow mcp__anvil-emacs-eval__data-set-path "{\"file\":\"$copy_root/plain/x.json\",\"path\":\"a.b\"}"
+copy_decision none  Edit  "{\"file_path\":\"$copy_root/plain/SKILL.md\"}"
+copy_decision none  mcp__anvil-emacs-eval__data-set-path "{\"file\":\"$copy_root/plain/x.json\",\"path\":\"a.b\"}"
 
 # Windows drive-root walk must stop in pure bash without spawning dirname.
 mkdir -p "$copy_root/shim"
@@ -85,8 +83,8 @@ for dp in 'C:/x/y.md' 'C:\x\y.md' 'C:/y.md'; do
   json=$(printf %s "$dp" | jq -Rsc '{tool_name:"Edit",tool_input:{file_path:.}}')
   verdict_of "$(printf %s "$json" | DIRNAME_COUNT="$copy_root/count" PATH="$copy_root/shim:$PATH" ./block-skill-copy-edit.sh 2>/dev/null)"
   calls=$(cat "$copy_root/count")
-  if [ "$REPLY" != allow ] || [ "$calls" -ne 0 ]; then
-    echo "FAIL block-skill-copy-edit.sh: drive path $dp gave $REPLY after $calls dirname calls (expected allow, 0 dirname calls)"
+  if [ "$REPLY" != none ] || [ "$calls" -ne 0 ]; then
+    echo "FAIL block-skill-copy-edit.sh: drive path $dp gave $REPLY after $calls dirname calls (expected none, 0 dirname calls)"
     fail=$((fail + 1))
   fi
 done
@@ -203,8 +201,9 @@ done
 
 # --- settings.json invariants ---------------------------------------------------------------------
 checks=$((checks + 1)); jq empty ../settings.json 2>/dev/null || { echo "FAIL settings.json: invalid JSON"; fail=$((fail + 1)); }
-checks=$((checks + 1)); ga=$(jq -r '[.permissions.allow[] | select(. == "mcp__anvil__*" or . == "mcp__anvil-emacs-eval__*")] | sort | join(",")' ../settings.json)
-[ "$ga" = 'mcp__anvil-emacs-eval__*,mcp__anvil__*' ] || { echo "FAIL settings.json: expected Anvil servers in permissions.allow, got [$ga]"; fail=$((fail + 1)); }
+# The whole-server wildcards would also approve tools that run any command, and Bash rules do not match MCP tools.
+checks=$((checks + 1)); ga=$(jq -r '[(.permissions.allow[] | select(test("^mcp__anvil(-emacs-eval)?__(\\*|shell-run|emacs-eval(-async)?$|nelisp)"))), (if .permissions.deny | index("mcp__anvil-emacs-eval__shell-run") then empty else "shell-run not denied" end)] | join(",")' ../settings.json)
+[ -z "$ga" ] || { echo "FAIL settings.json: Anvil tools that run commands must not be approved, got [$ga]"; fail=$((fail + 1)); }
 checks=$((checks + 1)); gd=$(jq -r '[.permissions.deny[] | select(. == "mcp__anvil-emacs-eval__org-*" or . == "WebFetch" or . == "Bash(git restore:*)" or . == "Bash(git commit --no-verify:*)" or . == "Bash(env)")] | sort | join(",")' ../settings.json)
 [ "$gd" = 'Bash(env),Bash(git commit --no-verify:*),Bash(git restore:*),WebFetch,mcp__anvil-emacs-eval__org-*' ] \
   || { echo "FAIL settings.json: missing expected deny rules, got [$gd]"; fail=$((fail + 1)); }

@@ -71,9 +71,3 @@ patch_skill_manual() {
   esac
   return "$rc"
 }
-
-# Constant payload, so an allow decision spawns no jq.
-guard_allow() {
-  echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow"}}'
-  exit 0
-}

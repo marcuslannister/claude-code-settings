@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `settings.json`: deny the Anvil `shell-run` tool and allow only read-only Anvil tools, because `Bash(...)` rules do not match MCP tools. Other Anvil tools now go to the auto mode classifier.
+- `settings.json`: set `autoMode.classifyAllShell`, so the classifier also checks commands that a Bash allow rule matches, such as `fd -x` or `codex`.
+- `settings.json`: deny `git checkout .`, and ask before each `git clean`, `git stash drop`, `git stash clear`, `gh pr merge`, and `gh repo delete`. `git push --force-with-lease` now asks, as `--force` does; before, the safer form was denied.
+- `hooks/block-skill-copy-edit.sh`: print nothing for an edit that it does not block. Its `allow` decision could skip the permission check of that edit. Remove the unused `guard_allow` from `hooks/lib.sh`.
+
 - `.gitignore`: ignore `rm-guard/`. Claude Code 2.1.347 writes its `rm` stand-in there, because `~/.claude` links to this repo. The script holds absolute home paths, so the privacy check would block a commit of it, and each refresh reported the folder as dirty.
 
 - Make `/android-widget-builder`, `/iphone-widget-builder`, `/import-memory`, and `/morning` manual-only. Claude `/context` estimates 5.1k skill tokens, down from 6k. The rounded total stays at 16k.

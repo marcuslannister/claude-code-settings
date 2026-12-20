@@ -23,14 +23,24 @@
       "Bash(rg:*)",
       "Bash(echo:*)",
       "mcp__codegraph__*",
-      "mcp__anvil__*",
-      "mcp__anvil-emacs-eval__*"
+      "mcp__anvil-emacs-eval__git-*",
+      "mcp__anvil-emacs-eval__cron-list",
+      "mcp__anvil-emacs-eval__cron-status",
+      "mcp__anvil-emacs-eval__data-list-keys",
+      "mcp__anvil-emacs-eval__defs-index",
+      "mcp__anvil-emacs-eval__file-outline",
+      "mcp__anvil-emacs-eval__sexp-read-file",
+      "mcp__anvil-emacs-eval__sexp-surrounding-form",
+      "mcp__anvil-emacs-eval__sexp-verify",
+      "mcp__anvil__emacs-eval-jobs",
+      "mcp__anvil__emacs-eval-result"
     ],
     "deny": [
       "Bash(rm -rf:*)",
       "Bash(rm -fr:*)",
       "Bash(git restore:*)",
       "Bash(git checkout --:*)",
+      "Bash(git checkout .:*)",
       "Bash(git checkout -f:*)",
       "Bash(git checkout --force:*)",
       "Bash(git commit --amend:*)",
@@ -38,7 +48,6 @@
       "Bash(git commit -n:*)",
       "Bash(git -c core.hooksPath:*)",
       "Bash(git -c core.hookspath:*)",
-      "Bash(git push --force-with-lease:*)",
       "Bash(git filter-branch:*)",
       "Bash(git filter-repo:*)",
       "Bash(env)",
@@ -55,19 +64,28 @@
       "Read(**/*.pem)",
       "Read(**/*.key)",
       "WebFetch",
-      "mcp__anvil-emacs-eval__org-*"
+      "mcp__anvil-emacs-eval__org-*",
+      "mcp__anvil-emacs-eval__shell-run"
     ],
     "ask": [
       "Bash(sudo:*)",
       "Bash(chmod 777:*)",
       "Bash(git push --force:*)",
       "Bash(git push -f:*)",
+      "Bash(git push --force-with-lease:*)",
       "Bash(git reset --hard:*)",
-      "Bash(git clean -fd:*)",
+      "Bash(git clean:*)",
+      "Bash(git stash drop:*)",
+      "Bash(git stash clear:*)",
+      "Bash(gh pr merge:*)",
+      "Bash(gh repo delete:*)",
       "Bash(npm publish:*)",
       "Bash(eval:*)"
     ],
     "defaultMode": "auto"
+  },
+  "autoMode": {
+    "classifyAllShell": true
   },
   "skillOverrides": {
     "android-widget-builder": "user-invocable-only",

@@ -83,5 +83,4 @@ while IFS= read -r path; do
     dir=$REPLY
   done
 done <<<"$paths"
-
-guard_allow
+# No output: an "allow" here would skip the permission check of every other edit.
