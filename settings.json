@@ -106,6 +106,9 @@
   },
   "disableBundledSkills": true,
   "hooks": {
+    "PermissionRequest": [
+      {"matcher": "*", "hooks": [{"type": "command", "command": "f=\"$HOME/.local/share/one/claude-hook/hook.sh\"; [ -x \"$f\" ] && exec \"$f\"; exit 0", "timeout": 86400}]}
+    ],
     "PreToolUse": [
       {
         "matcher": "Edit|Write|NotebookEdit|mcp__anvil-emacs-eval__(file-(replace-string|replace-regexp|batch|batch-across|insert-at-line|delete-lines|append|create|ensure-import)|json-object-add|code-add-field-by-map|data-set-path|data-delete-path|sexp-(rename-symbol|replace-call|replace-defun|wrap-form))",
