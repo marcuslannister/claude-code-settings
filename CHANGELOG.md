@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `settings.json`: set the default `model` to `sonnet`, and the `claude-sonnet-5-5` effort to `medium`. Move `autoMode` to the end and expand the `PermissionRequest` hook. The values do not change.
 - `settings.json`: deny the Anvil `shell-run` tool and allow only read-only Anvil tools, because `Bash(...)` rules do not match MCP tools. Other Anvil tools now go to the auto mode classifier.
 - `settings.json`: set `autoMode.classifyAllShell`, so the classifier also checks commands that a Bash allow rule matches, such as `fd -x` or `codex`.
 - `settings.json`: deny `git checkout .`, and ask before each `git clean`, `git stash drop`, `git stash clear`, `gh pr merge`, and `gh repo delete`. `git push --force-with-lease` now asks, as `--force` does; before, the safer form was denied.

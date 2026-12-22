@@ -84,9 +84,7 @@
     ],
     "defaultMode": "auto"
   },
-  "autoMode": {
-    "classifyAllShell": true
-  },
+  "model": "sonnet",
   "skillOverrides": {
     "android-widget-builder": "user-invocable-only",
     "iphone-widget-builder": "user-invocable-only",
@@ -107,7 +105,16 @@
   "disableBundledSkills": true,
   "hooks": {
     "PermissionRequest": [
-      {"matcher": "*", "hooks": [{"type": "command", "command": "f=\"$HOME/.local/share/one/claude-hook/hook.sh\"; [ -x \"$f\" ] && exec \"$f\"; exit 0", "timeout": 86400}]}
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"$HOME/.local/share/one/claude-hook/hook.sh\"; [ -x \"$f\" ] && exec \"$f\"; exit 0",
+            "timeout": 86400
+          }
+        ]
+      }
     ],
     "PreToolUse": [
       {
@@ -226,7 +233,7 @@
       "effortLevel": "medium"
     },
     "claude-sonnet-5-5": {
-      "effortLevel": "xhigh"
+      "effortLevel": "medium"
     },
     "claude-fable-5-2": {
       "effortLevel": "high"
@@ -237,5 +244,8 @@
   "autoDreamEnabled": false,
   "skipDangerousModePermissionPrompt": true,
   "theme": "light",
+  "autoMode": {
+    "classifyAllShell": true
+  },
   "_hooks_note": "Hook registrations live here under .hooks; no separate hooks/hooks.json file."
 }
