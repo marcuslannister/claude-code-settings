@@ -192,7 +192,8 @@
     "ponytail@ponytail": true,
     "nowledge-mem@nowledge-community": true,
     "eli5@claude-community": true,
-    "rust-analyzer-lsp@claude-plugins-official": true
+    "rust-analyzer-lsp@claude-plugins-official": true,
+    "jev-code@jev-code": true
   },
   "extraKnownMarketplaces": {
     "claude-plugins-official": {
@@ -223,6 +224,12 @@
       "source": {
         "source": "github",
         "repo": "anthropics/claude-plugins-community"
+      }
+    },
+    "jev-code": {
+      "source": {
+        "source": "github",
+        "repo": "FrancoisChastel/jev-code"
       }
     }
   },
